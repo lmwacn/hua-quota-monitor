@@ -41,6 +41,7 @@ type menuEntry struct {
 type menuModel struct {
 	Title string      `json:"title"`
 	Items []menuEntry `json:"items"`
+	Panel panelModel  `json:"panel"`
 }
 
 type menuController struct {
@@ -158,6 +159,7 @@ func (c *menuController) refresh(all bool) {
 		return
 	}
 	c.refreshing = true
+	c.renderLocked()
 	generation := c.generation
 	go c.fetch(all, generation)
 }
@@ -166,12 +168,7 @@ func (c *menuController) fetch(all bool, generation uint64) {
 	profiles, err := c.store.profiles(true)
 	results := make(map[string]quotaResult)
 	if err == nil {
-		c.mu.Lock()
-		if generation == c.generation {
-			c.profiles = profiles
-			c.renderLocked()
-		}
-		c.mu.Unlock()
+		c.showRecentProfiles(profiles, generation)
 		target := selectedProfile(profiles)
 		var group sync.WaitGroup
 		var resultLock sync.Mutex
@@ -213,6 +210,41 @@ func (c *menuController) fetch(all bool, generation uint64) {
 	c.mu.Unlock()
 	if again {
 		c.refresh(true)
+	}
+}
+
+func (c *menuController) showRecentProfiles(profiles []profile, generation uint64) {
+	c.mu.Lock()
+	var missing []profile
+	for _, item := range profiles {
+		if _, exists := c.results[item.Name]; !exists {
+			missing = append(missing, item)
+		}
+	}
+	c.mu.Unlock()
+	recent := make(map[string]quotaResult)
+	now := time.Now()
+	for _, item := range missing {
+		if item.Err != nil {
+			continue
+		}
+		key := item.ID
+		if key == "" {
+			key = item.Name
+		}
+		usage, at, err := c.quota.cache.recent(key, now)
+		if err == nil && usage != nil {
+			recent[item.Name] = quotaResult{Usage: usage, Windows: quotaWindows(usage), Observed: at, Cached: true}
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if generation == c.generation {
+		c.profiles = profiles
+		for name, result := range recent {
+			c.results[name] = result
+		}
+		c.renderLocked()
 	}
 }
 
@@ -295,6 +327,11 @@ func accountDetails(result quotaResult) []menuEntry {
 	for _, window := range result.Windows {
 		items = append(items, line(windowText(window)))
 	}
+	return append(items, accountSupplement(result)...)
+}
+
+func accountSupplement(result quotaResult) []menuEntry {
+	var items []menuEntry
 	if balance := numeric(mapAt(result.Usage, "credits")["balance"]); balance != nil {
 		items = append(items, line("点数："+balanceText(*balance)+" 点（$"+balanceText(*balance/25)+"）"))
 	}
@@ -345,6 +382,23 @@ func accountDetails(result quotaResult) []menuEntry {
 	return items
 }
 
+func accountActions(item profile, main string) []menuEntry {
+	var actions []menuEntry
+	if item.Name == main {
+		actions = append(actions, line("顶栏主账号"))
+	} else {
+		actions = append(actions, action("设为顶栏主账号", "select:"+item.Name))
+	}
+	if item.Active {
+		actions = append(actions, line("ChatGPT 当前账号"))
+	} else {
+		actions = append(actions, action("切换 ChatGPT 登录账号", "activate:"+item.Name))
+	}
+	return append(actions, action("打开账号 JSON 所在位置", "reveal:"+item.Name),
+		action("重新授权…", "reauthorize:"+item.Name), action("重命名账号…", "rename:"+item.Name),
+		action("删除账号…", "delete:"+item.Name))
+}
+
 func (c *menuController) renderLocked() {
 	model := menuModel{Title: "—"}
 	main := selectedProfile(c.profiles)
@@ -364,19 +418,7 @@ func (c *menuController) renderLocked() {
 			model.Items = append([]menuEntry{line("顶栏主账号：" + item.Label)}, details...)
 		}
 		details = append(details, divider())
-		if item.Name == main {
-			details = append(details, line("顶栏主账号"))
-		} else {
-			details = append(details, action("设为顶栏主账号", "select:"+item.Name))
-		}
-		if item.Active {
-			details = append(details, line("ChatGPT 当前账号"))
-		} else {
-			details = append(details, action("切换 ChatGPT 登录账号", "activate:"+item.Name))
-		}
-		details = append(details, action("打开账号 JSON 所在位置", "reveal:"+item.Name),
-			action("重新授权…", "reauthorize:"+item.Name), action("重命名账号…", "rename:"+item.Name),
-			action("删除账号…", "delete:"+item.Name))
+		details = append(details, accountActions(item, main)...)
 		accounts = append(accounts, menuEntry{Title: title, Children: details})
 	}
 	if c.refreshError != nil {
@@ -385,21 +427,23 @@ func (c *menuController) renderLocked() {
 	if c.mutating {
 		model.Items = append(model.Items, line("正在更新账号…"))
 	}
-	accounts = append(accounts, divider(), action("添加当前账号…", "add-current"),
-		action("从 auth.json 导入…", "import"))
+	management := []menuEntry{action("添加当前账号…", "add-current"), action("从 auth.json 导入…", "import")}
 	if c.loginCancel == nil {
-		accounts = append(accounts, action("网页登录添加账号…", "login"),
+		management = append(management, action("网页登录添加账号…", "login"),
 			action("网页登录生成临时 JSON…", "temporary-login"))
 	} else {
 		if c.loginURL != "" {
-			accounts = append(accounts, action("打开或复制授权链接…", "reopen-login"))
+			management = append(management, action("打开或复制授权链接…", "reopen-login"))
 		}
-		accounts = append(accounts, action("取消网页授权", "cancel-login"))
+		management = append(management, action("取消网页授权", "cancel-login"))
 	}
+	balance := menuEntry{Title: "菜单栏显示点数", Action: "balance", Checked: c.showBalance}
+	accounts = append(accounts, divider())
+	accounts = append(accounts, management...)
 	model.Items = append(model.Items, divider(), menuEntry{Title: "账号监控", Children: accounts},
-		action("刷新所有账号", "refresh"), menuEntry{
-			Title: "菜单栏显示点数", Action: "balance", Checked: c.showBalance,
-		}, divider(), action("退出", "quit"))
+		action("刷新所有账号", "refresh"), balance, divider(), action("退出", "quit"))
+	management = append(management, divider(), balance, action("退出", "quit"))
+	model.Panel = c.panelModelLocked(main, management)
 	encoded, err := json.Marshal(model)
 	if err == nil {
 		withCString(string(encoded), func(value *C.char) { C.update_menu(value) })

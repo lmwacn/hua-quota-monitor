@@ -1,0 +1,67 @@
+//go:build darwin && cgo
+
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestPanelSeparatesQuotaWindowsAndMarksMissingData(t *testing.T) {
+	at := time.Date(2027, time.January, 7, 18, 49, 0, 0, time.Local)
+	usage := object{
+		"plan_type": "plus",
+		"rate_limit": object{
+			"primary_window":   object{"limit_window_seconds": float64(604800), "used_percent": float64(89)},
+			"secondary_window": object{"limit_window_seconds": float64(18000), "reset_at": float64(at.Unix())},
+		},
+		"additional_rate_limits": []any{object{
+			"limit_name": "审查",
+			"rate_limit": object{"primary_window": object{"limit_window_seconds": float64(604800), "used_percent": float64(4)}},
+		}},
+	}
+	result := quotaResult{Usage: usage, Windows: quotaWindows(usage), Observed: at, Cached: true}
+	row := panelAccountFor(profile{Name: "main", Label: "工作", Active: true}, result, "main")
+	if !row.Active || !row.Selected || !row.Cached || row.Plan != "PLUS" {
+		t.Fatalf("账号标记不符：%+v", row)
+	}
+	if row.FiveHour == nil || row.FiveHour.Remaining != "暂无" || row.FiveHour.Reset != "01-07 18:49 重置" {
+		t.Fatalf("五小时额度的空值和重置时间有误：%+v", row.FiveHour)
+	}
+	if row.Weekly == nil || row.Weekly.Remaining != "11%" || row.Weekly.Level != "caution" {
+		t.Fatalf("周额度有误：%+v", row.Weekly)
+	}
+	if len(row.Other) != 1 || row.Other[0].Label != "审查 · 周额度" || row.Other[0].Remaining != "96%" {
+		t.Fatalf("附加窗口混入了主周额度：%+v", row.Other)
+	}
+	if detail := strings.Join(row.Detail, " "); !strings.Contains(detail, "缓存：18:49:00") ||
+		!strings.Contains(detail, "审查 · 周额度：96%") {
+		t.Fatalf("详情缺少缓存时间或附加额度：%s", detail)
+	}
+}
+
+func TestPanelLabelsLoginSeparatelyFromTopBarAccount(t *testing.T) {
+	usage := object{"rate_limit": object{"primary_window": object{
+		"limit_window_seconds": float64(30 * 86400), "used_percent": float64(21),
+	}}}
+	controller := menuController{
+		profiles: []profile{
+			{Name: "first", Label: "同名", Active: true},
+			{Name: "second", Label: "同名", Selected: true},
+		},
+		results: map[string]quotaResult{
+			"second": {Usage: usage, Windows: quotaWindows(usage)},
+		},
+	}
+	panel := controller.panelModelLocked("second", nil)
+	if panel.Active != "同名" || panel.Selected != "同名" || len(panel.Accounts) != 2 ||
+		!panel.Accounts[0].Active || !panel.Accounts[1].Selected {
+		t.Fatalf("同名账号使登录身份与展示设置混淆：%+v", panel)
+	}
+	monthly := panel.Accounts[1]
+	if monthly.FiveHour != nil || monthly.Weekly != nil || len(monthly.Other) != 1 ||
+		monthly.Other[0].Label != "月额度" || monthly.Other[0].Remaining != "79%" {
+		t.Fatalf("只有月额度时错误展示了周或五小时额度：%+v", monthly)
+	}
+}

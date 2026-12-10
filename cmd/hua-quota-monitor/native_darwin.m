@@ -1,9 +1,11 @@
 #import <AppKit/AppKit.h>
 #include <stdlib.h>
 #include "native.h"
+#include "panel.h"
 #include "_cgo_export.h"
 
 static NSStatusItem *statusItem;
+static QuotaPanelController *panel;
 static NSString *const DesktopBundle = @"com.openai.codex";
 static NSString *const BalancePreference = @"huaQuotaShowMenubarBalance";
 
@@ -24,7 +26,7 @@ static NSString *string(const char *value) {
     return value ? [NSString stringWithUTF8String:value] : @"";
 }
 
-static NSMenu *make_menu(NSArray *items) {
+NSMenu *quota_menu_for_entries(NSArray *items) {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
     menu.autoenablesItems = NO;
     for (NSDictionary *entry in items) {
@@ -37,7 +39,7 @@ static NSMenu *make_menu(NSArray *items) {
             action:action ? @selector(select:) : nil keyEquivalent:@""];
         item.target = target;
         item.representedObject = action;
-        if (entry[@"children"]) item.submenu = make_menu(entry[@"children"]);
+        if (entry[@"children"]) item.submenu = quota_menu_for_entries(entry[@"children"]);
         item.enabled = action || item.submenu;
         if ([entry[@"checked"] boolValue]) item.state = NSControlStateValueOn;
         [menu addItem:item];
@@ -60,7 +62,9 @@ void run_menu(const void *icon_data, size_t icon_size) {
         statusItem.button.image = icon;
         statusItem.button.imagePosition = NSImageLeft;
         statusItem.button.title = @"…";
+        panel = [[QuotaPanelController alloc] initWithButton:statusItem.button];
         [app run];
+        [panel release];
     }
 }
 
@@ -70,7 +74,7 @@ void update_menu(const char *json) {
         dispatch_async(dispatch_get_main_queue(), ^{
             NSDictionary *model = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
             statusItem.button.title = model[@"title"] ?: @"—";
-            statusItem.menu = make_menu(model[@"items"]);
+            [panel updateModel:model];
         });
     }
 }
