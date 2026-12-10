@@ -6,6 +6,8 @@ static const CGFloat PanelInset = 11;
 static const CGFloat AccountsTop = 40;
 static const CGFloat AccountsHeightLimit = 356;
 static const CGFloat RowHeight = 48;
+
+
 @interface QuotaPanelView : NSView
 @property(nonatomic, retain) NSColor *fill;
 @property(nonatomic) CGFloat cornerRadius;
@@ -126,6 +128,7 @@ static NSArray *quota_windows(NSDictionary *account) {
     BOOL _trackingMenu;
     NSString *_expanded;
     BOOL _userChoseRow;
+    NSTimer *_disclosureTimer;
 }
 - (NSView *)makeContent;
 @end
@@ -144,6 +147,8 @@ static NSArray *quota_windows(NSDictionary *account) {
 }
 
 - (void)dealloc {
+    [_disclosureTimer invalidate];
+    _disclosureTimer = nil;
     [self stopOutsideMonitoring];
     [_expanded release];
     _popover.delegate = nil;
@@ -206,6 +211,8 @@ static NSArray *quota_windows(NSDictionary *account) {
 }
 
 - (void)popoverDidClose:(NSNotification *)notification {
+    [_disclosureTimer invalidate];
+    _disclosureTimer = nil;
     [self stopOutsideMonitoring];
     [_expanded release];
     _expanded = nil;
@@ -226,10 +233,10 @@ static NSArray *quota_windows(NSDictionary *account) {
     if (!_popover) {
         _popover = [[NSPopover alloc] init];
         _popover.behavior = NSPopoverBehaviorApplicationDefined;
-        _popover.animates = NO;
         _popover.delegate = self;
         _popover.contentViewController = [[[NSViewController alloc] init] autorelease];
     }
+    _popover.animates = !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     [self rebuild];
     [_popover showRelativeToRect:sender.bounds ofView:sender preferredEdge:NSRectEdgeMinY];
     if (_popover.shown) [self startOutsideMonitoring];
@@ -263,6 +270,71 @@ static NSArray *quota_windows(NSDictionary *account) {
     [_expanded release];
     _expanded = next;
     _userChoseRow = YES;
+    [_disclosureTimer invalidate];
+    _disclosureTimer = nil;
+    if (!_popover.shown || NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        [self finishDisclosure];
+        return;
+    }
+
+    NSMutableArray *startHeights = [NSMutableArray array];
+    NSMutableArray *endHeights = [NSMutableArray array];
+    for (NSView *row in _scroll.documentView.subviews) {
+        if (!row.identifier) continue;
+        [startHeights addObject:@(NSHeight(row.frame))];
+        CGFloat height = RowHeight;
+        BOOL opening = [row.identifier isEqualToString:_expanded];
+        NSView *details = row.subviews.lastObject;
+        if (![details isKindOfClass:QuotaPanelView.class]) details = nil;
+        if (opening) {
+            // 快速反向点击时，沿用已经生成的详情和当前高度。
+            if (!details) details = [self attachDetails:self.expandedAccount toRow:row];
+            height += NSHeight(details.frame);
+        }
+        for (NSView *control in details.subviews) {
+            if ([control isKindOfClass:NSButton.class]) [(NSButton *)control setEnabled:opening];
+        }
+        [endHeights addObject:@(height)];
+    }
+    NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
+    _disclosureTimer = [NSTimer timerWithTimeInterval:1.0 / 60 repeats:YES block:^(NSTimer *timer) {
+        CGFloat t = MIN(1, (NSProcessInfo.processInfo.systemUptime - start) / 0.18);
+        CGFloat progress = t * t * (3 - 2 * t);
+        CGFloat y = 0;
+        NSUInteger i = 0;
+        for (NSView *view in self->_scroll.documentView.subviews) {
+            NSRect frame = view.frame;
+            frame.origin.y = y;
+            if (view.identifier) {
+                CGFloat from = [startHeights[i] doubleValue];
+                frame.size.height = from + ([endHeights[i] doubleValue] - from) * progress;
+                i++;
+            }
+            view.frame = frame;
+            y += NSHeight(frame);
+        }
+        NSScrollView *scroll = self->_scroll;
+        NSSize size = scroll.documentView.frame.size;
+        size.height = y;
+        [scroll.documentView setFrameSize:size];
+        CGFloat oldHeight = NSHeight(scroll.frame);
+        size.height = MIN(y, AccountsHeightLimit);
+        [scroll setFrameSize:size];
+        scroll.hasVerticalScroller = y > size.height;
+        CGFloat delta = size.height - oldHeight;
+        NSView *content = self->_popover.contentViewController.view;
+        for (NSView *view in content.subviews) {
+            if (NSMinY(view.frame) >= AccountsTop + oldHeight - 0.1) {
+                [view setFrameOrigin:NSMakePoint(NSMinX(view.frame), NSMinY(view.frame) + delta)];
+            }
+        }
+        self->_popover.contentSize = NSMakeSize(PanelWidth, AccountsTop + size.height + 34);
+        if (t >= 1) [self finishDisclosure];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:_disclosureTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)finishDisclosure {
     [self rebuild];
     for (NSView *row in _scroll.documentView.subviews) {
         if ([row.identifier isEqualToString:_expanded]) {
@@ -293,6 +365,8 @@ static NSArray *quota_windows(NSDictionary *account) {
 }
 
 - (void)rebuild {
+    [_disclosureTimer invalidate];
+    _disclosureTimer = nil;
     if (_expanded && !self.expandedAccount) {
         [_expanded release];
         _expanded = nil;
@@ -315,9 +389,11 @@ static NSArray *quota_windows(NSDictionary *account) {
     [_scroll reflectScrolledClipView:_scroll.contentView];
 }
 
-- (CGFloat)addDetails:(NSDictionary *)account toRow:(NSView *)row {
-    CGFloat width = NSWidth(row.frame);
-    CGFloat y = RowHeight - 3;
+- (NSView *)attachDetails:(NSDictionary *)account toRow:(NSView *)parent {
+    CGFloat width = NSWidth(parent.frame);
+    QuotaPanelView *row = panel_view(NSMakeRect(0, RowHeight, width, 0));
+    [parent addSubview:row];
+    CGFloat y = 0;
     NSArray *windows = quota_windows(account);
     for (NSUInteger index = 0; index < windows.count; index += 2) {
         BOOL pair = index + 1 < windows.count;
@@ -350,7 +426,8 @@ static NSArray *quota_windows(NSDictionary *account) {
     more.bordered = NO;
     more.accessibilityLabel = @"账号详情与更多操作";
     more.toolTip = more.accessibilityLabel;
-    return y + 29;
+    [row setFrameSize:NSMakeSize(width, y + 26)];
+    return row;
 }
 
 - (NSView *)makeContent {
@@ -390,7 +467,12 @@ static NSArray *quota_windows(NSDictionary *account) {
         hit.identifier = row.identifier;
         hit.accessibilityLabel = [NSString stringWithFormat:@"%@，%@，%@，%@", name, subtitle, summary,
                                   expanded ? @"收起详情" : @"展开详情"];
-        if (expanded) [row setFrameSize:NSMakeSize(width, [self addDetails:account toRow:row])];
+        row.wantsLayer = YES;
+        row.layer.masksToBounds = YES;
+        if (expanded) {
+            NSView *details = [self attachDetails:account toRow:row];
+            [row setFrameSize:NSMakeSize(width, RowHeight + NSHeight(details.frame))];
+        }
         [document addSubview:row];
         y += NSHeight(row.frame);
         QuotaPanelView *line = panel_view(NSMakeRect(7, y, width - 14, 1));
