@@ -36,9 +36,8 @@ func TestPanelSeparatesQuotaWindowsAndMarksMissingData(t *testing.T) {
 	if len(row.Other) != 1 || row.Other[0].Label != "审查 · 周额度" || row.Other[0].Remaining != "96%" {
 		t.Fatalf("附加窗口混入了主周额度：%+v", row.Other)
 	}
-	if detail := strings.Join(row.Detail, " "); !strings.Contains(detail, "缓存：18:49:00") ||
-		!strings.Contains(detail, "审查 · 周额度：96%") {
-		t.Fatalf("详情缺少缓存时间或附加额度：%s", detail)
+	if detail := strings.Join(row.Detail, " "); !strings.Contains(detail, "缓存：18:49:00") {
+		t.Fatalf("详情缺少缓存时间：%s", detail)
 	}
 }
 

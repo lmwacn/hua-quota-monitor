@@ -95,13 +95,6 @@ func panelAccountFor(item profile, result quotaResult, selected string) panelAcc
 			account.Detail = append(account.Detail, entry.Title)
 		}
 	}
-	for _, window := range account.Other {
-		value := window.Label + "：" + window.Remaining
-		if window.Reset != "" {
-			value += " · " + window.Reset + " 重置"
-		}
-		account.Detail = append(account.Detail, value)
-	}
 	return account
 }
 

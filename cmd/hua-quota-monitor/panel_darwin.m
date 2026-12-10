@@ -1,11 +1,25 @@
 #import "panel.h"
 #include "_cgo_export.h"
+#import <QuartzCore/QuartzCore.h>
 
-static const CGFloat PanelWidth = 368;
+static const CGFloat PanelWidth = 325;
 static const CGFloat PanelInset = 11;
 static const CGFloat AccountsTop = 72;
 static const CGFloat AccountsHeightLimit = 253;
-static const CGFloat RowHeight = 46;
+static const CGFloat RowHeight = 45;
+static const CGFloat SideWidth = 258;
+static const CGFloat SideGap = 7;
+
+typedef NS_ENUM(NSInteger, QuotaSideKind) {
+    QuotaSideNone, QuotaSideAccount, QuotaSideManagement, QuotaSideAdd
+};
+
+@interface QuotaSidePanel : NSPanel
+@end
+
+@implementation QuotaSidePanel
+- (BOOL)canBecomeKeyWindow { return YES; }
+@end
 
 @interface QuotaPanelView : NSView
 @property(nonatomic, retain) NSColor *fill;
@@ -140,34 +154,45 @@ static void quota_meter(NSView *row, NSDictionary *window, CGFloat x, CGFloat wi
     }
 }
 
-static void account_metadata(NSView *row, NSDictionary *account, BOOL active, CGFloat left, CGFloat width) {
-    NSFont *font = [NSFont systemFontOfSize:10 weight:NSFontWeightMedium];
-    NSString *plan = account[@"plan"];
-    NSString *badge = active ? @"当前登录" : ([account[@"selected"] boolValue] ? @"顶栏" : @"");
-    CGFloat offset = left;
-    if (plan.length) {
-        CGFloat width = ceil([plan sizeWithAttributes:@{NSFontAttributeName:font}].width);
-        width = MIN(width + 8, badge.length ? 41 : 96);
-        label(row, plan, NSMakeRect(offset, 31, width, 13), font, NSColor.secondaryLabelColor);
-        offset += width + 5;
+static NSRect side_frame(NSRect parent, NSRect row, NSRect display, NSSize size) {
+    CGFloat x = NSMaxX(parent) + SideGap;
+    CGFloat left = NSMinX(parent) - SideGap - size.width;
+    if (x + size.width > NSMaxX(display) && left >= NSMinX(display)) x = left;
+    x = MAX(NSMinX(display), MIN(x, NSMaxX(display) - size.width));
+    CGFloat y = NSMaxY(row) - size.height;
+    y = MAX(NSMinY(display), MIN(y, NSMaxY(display) - size.height));
+    return NSMakeRect(x, y, size.width, size.height);
+}
+
+static NSArray *quota_windows(NSDictionary *account) {
+    NSMutableArray *windows = [NSMutableArray array];
+    if (account[@"five_hour"]) [windows addObject:account[@"five_hour"]];
+    if (account[@"weekly"]) [windows addObject:account[@"weekly"]];
+    [windows addObjectsFromArray:account[@"other"] ?: @[]];
+    return windows;
+}
+
+static NSString *account_summary(NSDictionary *account, BOOL quotaPage) {
+    NSMutableArray *fields = [NSMutableArray array];
+    if (quotaPage) {
+        for (NSDictionary *window in quota_windows(account)) {
+            if (fields.count == 2) break;
+            NSString *name = window[@"label"];
+            if ([name isEqualToString:@"周额度"]) name = @"本周";
+            if ([name isEqualToString:@"月额度"]) name = @"本月";
+            [fields addObject:[NSString stringWithFormat:@"%@ %@", name, window[@"remaining"]]];
+        }
+        if (fields.count == 0) {
+            [fields addObject:[account[@"unavailable"] boolValue] ? @"额度暂不可用" : @"暂无额度"];
+        }
+        if ([account[@"cached"] boolValue]) [fields addObject:@"缓存"];
+    } else {
+        if ([account[@"plan"] length]) [fields addObject:account[@"plan"]];
+        if ([account[@"active"] boolValue]) [fields addObject:@"当前登录"];
+        if ([account[@"selected"] boolValue] && ![account[@"active"] boolValue]) [fields addObject:@"顶栏"];
+        if (fields.count == 0) [fields addObject:@"已保存"];
     }
-    if (badge.length) {
-        CGFloat tagWidth = ceil([badge sizeWithAttributes:@{NSFontAttributeName:font}].width) + 9;
-        QuotaPanelView *capsule = panel_view(NSMakeRect(offset, 30, tagWidth, 15));
-        capsule.fill = active ? [NSColor.controlAccentColor colorWithAlphaComponent:0.16]
-                              : [NSColor.labelColor colorWithAlphaComponent:0.07];
-        capsule.cornerRadius = 5;
-        [row addSubview:capsule];
-        NSTextField *tag = label(capsule, badge, NSMakeRect(0, 1, tagWidth, 13),
-                                 font, NSColor.labelColor);
-        tag.alignment = NSTextAlignmentCenter;
-    } else if ([account[@"cached"] boolValue]) {
-        label(row, @"缓存", NSMakeRect(offset, 31, MAX(1, left + width - offset), 13),
-              font, NSColor.secondaryLabelColor);
-    }
-    if ([account[@"cached"] boolValue]) {
-        row.toolTip = @"显示上次成功查询的额度";
-    }
+    return [fields componentsJoinedByString:@" · "];
 }
 
 static void account_avatar(NSView *row, NSString *name, BOOL active) {
@@ -189,11 +214,17 @@ static void account_avatar(NSView *row, NSString *name, BOOL active) {
     NSStatusBarButton *_button;
     NSPopover *_popover;
     NSDictionary *_model;
-    NSString *_expanded;
+    NSPanel *_side;
+    QuotaSideKind _sideKind;
+    NSString *_sideAccount;
+    NSButton *_manageButton;
+    NSButton *_addButton;
     NSScrollView *_scroll;
     id _localMonitor;
     id _globalMonitor;
     BOOL _trackingMenu;
+    BOOL _rebuilding;
+    BOOL _sideMore;
     NSInteger _page;
 }
 - (NSView *)makeContent;
@@ -214,11 +245,13 @@ static void account_avatar(NSView *row, NSString *name, BOOL active) {
 
 - (void)dealloc {
     [self stopOutsideMonitoring];
+    [self setScrollView:nil];
+    [self hideSide];
     _popover.delegate = nil;
     [_popover close];
     [_popover release];
+    [_side release];
     [_model release];
-    [_expanded release];
     [super dealloc];
 }
 
@@ -241,11 +274,11 @@ static void account_avatar(NSView *row, NSString *name, BOOL active) {
     if (!_popover.shown || _trackingMenu) return event;
     NSWindow *panelWindow = _popover.contentViewController.view.window;
     if (event.type == NSEventTypeKeyDown) {
-        if (event.keyCode == 53 && event.window == panelWindow) {
+        if (event.keyCode == 53 && (event.window == panelWindow || event.window == _side)) {
             [_popover close];
             return nil;
         }
-    } else if (event.window != panelWindow && event.window != _button.window) {
+    } else if (event.window != panelWindow && event.window != _button.window && event.window != _side) {
         [_popover close];
     }
     return event;
@@ -274,10 +307,9 @@ static void account_avatar(NSView *row, NSString *name, BOOL active) {
 
 - (void)popoverDidClose:(NSNotification *)notification {
     [self stopOutsideMonitoring];
-    [_expanded release];
-    _expanded = nil;
+    [self hideSide];
+    [self setScrollView:nil];
     _page = 0;
-    _scroll = nil;
 }
 
 - (void)toggle:(NSStatusBarButton *)sender {
@@ -292,7 +324,7 @@ static void account_avatar(NSView *row, NSString *name, BOOL active) {
     }
     if (!_popover) {
         _popover = [[NSPopover alloc] init];
-        _popover.behavior = NSPopoverBehaviorTransient;
+        _popover.behavior = NSPopoverBehaviorApplicationDefined;
         _popover.animates = NO;
         _popover.delegate = self;
         _popover.contentViewController = [[[NSViewController alloc] init] autorelease];
@@ -307,57 +339,38 @@ static void account_avatar(NSView *row, NSString *name, BOOL active) {
 }
 
 - (void)manage:(NSButton *)sender {
-    [self showMenu:_model[@"panel"][@"management"] from:sender];
+    [self toggleSide:QuotaSideManagement account:nil];
 }
 
 - (void)addAccount:(NSButton *)sender {
-    NSSet *actions = [NSSet setWithArray:@[
-        @"add-current", @"import", @"login", @"temporary-login", @"reopen-login", @"cancel-login",
-    ]];
-    NSMutableArray *items = [NSMutableArray array];
-    for (NSDictionary *entry in _model[@"panel"][@"management"]) {
-        NSString *action = entry[@"action"];
-        if (action && [actions containsObject:action]) [items addObject:entry];
-    }
-    [self showMenu:items from:sender];
+    [self toggleSide:QuotaSideAdd account:nil];
 }
 
 - (void)switchPage:(NSSegmentedControl *)sender {
     if (_page == sender.selectedSegment) return;
     _page = sender.selectedSegment;
-    [_expanded release];
-    _expanded = nil;
-    _scroll = nil;
+    [self hideSide];
+    [self setScrollView:nil];
     [self rebuild];
 }
 
 - (void)actions:(NSButton *)sender {
-    for (NSDictionary *row in _model[@"panel"][@"accounts"]) {
-        if ([row[@"name"] isEqualToString:sender.identifier]) {
-            [self showMenu:row[@"actions"] from:sender];
-            return;
-        }
-    }
+    [self toggleSide:QuotaSideAccount account:sender.identifier];
 }
 
-- (void)expand:(NSButton *)sender {
-    BOOL close = [_expanded isEqualToString:sender.identifier];
-    NSString *name = close ? nil : [sender.identifier copy];
-    [_expanded release];
-    _expanded = name;
-    [self rebuild];
-    if (_expanded) {
-        for (NSView *row in _scroll.documentView.subviews) {
-            if ([row.identifier isEqualToString:_expanded]) {
-                [_scroll.documentView scrollRectToVisible:row.frame];
-                break;
-            }
-        }
+- (void)toggleSide:(QuotaSideKind)kind account:(NSString *)account {
+    BOOL close = _sideKind == kind && (kind != QuotaSideAccount || [_sideAccount isEqualToString:account]);
+    [self hideSide];
+    if (!close) {
+        _sideKind = kind;
+        _sideAccount = [account copy];
     }
+    [self rebuild];
 }
 
 - (void)rebuild {
     CGFloat scrollY = _scroll ? _scroll.contentView.bounds.origin.y : 0;
+    _rebuilding = YES;
     NSView *content = [self makeContent];
     NSSize size = content.frame.size;
     _popover.contentViewController.view = content;
@@ -367,28 +380,233 @@ static void account_avatar(NSView *row, NSString *name, BOOL active) {
         [_scroll.contentView scrollToPoint:NSMakePoint(0, MIN(scrollY, MAX(0, maxY)))];
         [_scroll reflectScrolledClipView:_scroll.contentView];
     }
+    _rebuilding = NO;
+    [self refreshSide];
 }
 
-- (CGFloat)addDetails:(NSDictionary *)account to:(QuotaPanelView *)row y:(CGFloat)y {
-    NSArray *detail = account[@"detail"];
-    NSFont *font = [NSFont systemFontOfSize:11];
-    y += 4;
-    for (NSString *text in detail) {
-        const CGFloat width = PanelWidth - 2 * PanelInset - 34;
-        NSTextField *field = [NSTextField wrappingLabelWithString:text];
-        field.font = font;
-        field.textColor = NSColor.secondaryLabelColor;
-        CGFloat height = ceil([text boundingRectWithSize:NSMakeSize(width - 2, CGFLOAT_MAX)
-                                                  options:NSStringDrawingUsesLineFragmentOrigin
-                                               attributes:@{ NSFontAttributeName:font }].size.height);
-        field.frame = NSMakeRect(10, y, width, MAX(16, height + 2));
-        y += NSHeight(field.frame) + 3;
-        [row addSubview:field];
+- (void)setScrollView:(NSScrollView *)scroll {
+    if (_scroll) {
+        [NSNotificationCenter.defaultCenter removeObserver:self name:NSViewBoundsDidChangeNotification
+                                                     object:_scroll.contentView];
     }
-    NSButton *operations = button(row, @"账号操作 ▾", NSMakeRect(6, y + 1, 90, 26),
-                                  self, @selector(actions:));
-    operations.identifier = account[@"name"];
-    return y + 34;
+    _scroll = scroll;
+    if (scroll) {
+        scroll.contentView.postsBoundsChangedNotifications = YES;
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(didScroll:)
+                                                   name:NSViewBoundsDidChangeNotification object:scroll.contentView];
+    }
+}
+
+- (NSView *)rowForAccount:(NSString *)account {
+    if (!account) return nil;
+    for (NSView *row in _scroll.documentView.subviews) {
+        if ([row.identifier isEqualToString:account]) return row;
+    }
+    return nil;
+}
+
+- (void)hideSide {
+    QuotaPanelView *row = (QuotaPanelView *)[self rowForAccount:_sideAccount];
+    row.fill = nil;
+    row.needsDisplay = YES;
+    if (_side.parentWindow) [_side.parentWindow removeChildWindow:_side];
+    [_side orderOut:nil];
+    [_sideAccount release];
+    _sideAccount = nil;
+    _sideKind = QuotaSideNone;
+    _sideMore = NO;
+}
+
+- (void)performSideAction:(NSButton *)sender {
+    NSString *action = [[sender.identifier copy] autorelease];
+    [_popover close];
+    if (action.length) quotaMenuAction((char *)action.UTF8String);
+}
+
+- (void)toggleSideOptions:(NSButton *)sender {
+    _sideMore = !_sideMore;
+    [self refreshSide];
+}
+
+- (NSArray *)sideActionsForAccount:(NSDictionary *)account {
+    if (_sideKind == QuotaSideAccount) return account[@"actions"];
+    NSArray *management = _model[@"panel"][@"management"];
+    if (_sideKind != QuotaSideAdd) return management;
+    NSSet *additions = [NSSet setWithArray:@[
+        @"add-current", @"import", @"login", @"temporary-login", @"reopen-login", @"cancel-login",
+    ]];
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSDictionary *entry in management) {
+        NSString *action = entry[@"action"];
+        if (action && [additions containsObject:action]) [items addObject:entry];
+    }
+    return items;
+}
+
+- (NSView *)makeSideContent:(NSDictionary *)account {
+    QuotaPanelView *content = panel_view(NSMakeRect(0, 0, SideWidth, 0));
+    BOOL accountDetails = _sideKind == QuotaSideAccount;
+    NSString *title = accountDetails ? account[@"label"] :
+                      (_sideKind == QuotaSideAdd ? @"添加账号" : @"菜单栏设置");
+    label(content, title, NSMakeRect(14, 11, SideWidth - 28, 23),
+          [NSFont systemFontOfSize:16 weight:NSFontWeightSemibold], NSColor.labelColor);
+    CGFloat y = 40;
+    if (accountDetails) {
+        label(content, account_summary(account, NO), NSMakeRect(14, y - 4, SideWidth - 28, 17),
+              [NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
+        y += 19;
+        NSArray *windows = quota_windows(account);
+        CGFloat meterWidth = (SideWidth - 38) / 2;
+        for (NSUInteger index = 0; index < windows.count; index += 2) {
+            NSView *meters = panel_view(NSMakeRect(0, y, SideWidth, 46));
+            quota_meter(meters, windows[index], 14, index + 1 < windows.count ? meterWidth : SideWidth - 28);
+            if (index + 1 < windows.count) quota_meter(meters, windows[index + 1], 24 + meterWidth, meterWidth);
+            [content addSubview:meters];
+            y += 47;
+        }
+        NSFont *font = [NSFont systemFontOfSize:11];
+        for (NSString *text in account[@"detail"]) {
+            NSTextField *field = [NSTextField wrappingLabelWithString:text];
+            field.font = font;
+            field.textColor = NSColor.secondaryLabelColor;
+            CGFloat width = SideWidth - 28;
+            CGFloat height = ceil([text boundingRectWithSize:NSMakeSize(width - 2, CGFLOAT_MAX)
+                                                      options:NSStringDrawingUsesLineFragmentOrigin
+                                                   attributes:@{ NSFontAttributeName:font }].size.height);
+            field.frame = NSMakeRect(14, y, width, MAX(15, height + 2));
+            [content addSubview:field];
+            y += NSHeight(field.frame) + 3;
+        }
+    }
+    y += 2;
+    QuotaPanelView *separator = panel_view(NSMakeRect(10, y, SideWidth - 20, 1));
+    separator.fill = [NSColor.labelColor colorWithAlphaComponent:0.12];
+    [content addSubview:separator];
+    y += 5;
+    BOOL hasMore = NO;
+    for (NSDictionary *entry in [self sideActionsForAccount:account]) {
+        NSString *action = entry[@"action"];
+        if (!action) continue;
+        BOOL primary = [action hasPrefix:@"activate:"] || [action hasPrefix:@"select:"] ||
+                       [action hasPrefix:@"reauthorize:"];
+        if (accountDetails && !primary) {
+            hasMore = YES;
+            if (!_sideMore) continue;
+        }
+        NSString *name = entry[@"title"];
+        if ([entry[@"checked"] boolValue]) name = [@"✓  " stringByAppendingString:name];
+        NSButton *control = button(content, name, NSMakeRect(12, y, SideWidth - 24, 27),
+                                   self, @selector(performSideAction:));
+        control.identifier = action;
+        control.alignment = NSTextAlignmentLeft;
+        control.bordered = NO;
+        control.font = [NSFont systemFontOfSize:12];
+        if ([action hasPrefix:@"delete:"]) {
+            control.attributedTitle = [[[NSAttributedString alloc] initWithString:name attributes:@{
+                NSForegroundColorAttributeName:NSColor.systemRedColor, NSFontAttributeName:control.font
+            }] autorelease];
+        }
+        y += 27;
+    }
+    if (hasMore) {
+        NSButton *more = button(content, _sideMore ? @"收起其他操作" : @"更多操作…",
+                                NSMakeRect(12, y, SideWidth - 24, 25), self, @selector(toggleSideOptions:));
+        more.alignment = NSTextAlignmentLeft;
+        more.bordered = NO;
+        more.font = [NSFont systemFontOfSize:11];
+        y += 25;
+    }
+    [content setFrameSize:NSMakeSize(SideWidth, y + 8)];
+    return content;
+}
+
+- (NSView *)sideAnchor {
+    switch (_sideKind) {
+        case QuotaSideAccount: {
+            NSView *row = [self rowForAccount:_sideAccount];
+            if (!row || !NSIntersectsRect(row.frame, _scroll.documentVisibleRect)) return nil;
+            return row;
+        }
+        case QuotaSideManagement: return _manageButton;
+        case QuotaSideAdd: return _addButton;
+        case QuotaSideNone: return nil;
+    }
+}
+
+- (void)placeSide {
+    NSView *anchor = [self sideAnchor];
+    NSWindow *parent = _popover.contentViewController.view.window;
+    if (!anchor.window || !parent) {
+        [self hideSide];
+        return;
+    }
+    NSRect row = [anchor.window convertRectToScreen:[anchor convertRect:anchor.bounds toView:nil]];
+    NSRect display = (parent.screen ?: NSScreen.mainScreen).visibleFrame;
+    [_side setFrame:side_frame(parent.frame, row, display, _side.frame.size) display:YES];
+}
+
+- (void)didScroll:(NSNotification *)notification {
+    if (!_rebuilding && _side.visible && _sideKind == QuotaSideAccount) [self placeSide];
+}
+
+- (void)refreshSide {
+    if (_sideKind == QuotaSideNone || !_popover.shown) return;
+    NSWindow *parent = _popover.contentViewController.view.window;
+    if (![self sideAnchor] || !parent) {
+        [self hideSide];
+        return;
+    }
+    NSDictionary *account = nil;
+    if (_sideKind == QuotaSideAccount) {
+        for (NSDictionary *candidate in _model[@"panel"][@"accounts"]) {
+            if ([candidate[@"name"] isEqualToString:_sideAccount]) {
+                account = candidate;
+                break;
+            }
+        }
+        if (!account) {
+            [self hideSide];
+            return;
+        }
+    }
+    if (!_side) {
+        _side = [[QuotaSidePanel alloc] initWithContentRect:NSMakeRect(0, 0, SideWidth, 1)
+            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+            backing:NSBackingStoreBuffered defer:NO];
+        _side.opaque = NO;
+        _side.backgroundColor = NSColor.clearColor;
+        _side.hasShadow = YES;
+        _side.hidesOnDeactivate = NO;
+        _side.releasedWhenClosed = NO;
+    }
+    NSView *content = [self makeSideContent:account];
+    CGFloat height = MIN(NSHeight(content.frame), 348);
+    NSRect frame = NSMakeRect(0, 0, SideWidth, height);
+    NSVisualEffectView *surface = [[[NSVisualEffectView alloc] initWithFrame:frame] autorelease];
+    surface.material = NSVisualEffectMaterialPopover;
+    surface.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    surface.state = NSVisualEffectStateActive;
+    surface.wantsLayer = YES;
+    surface.layer.cornerRadius = 12;
+    surface.layer.masksToBounds = YES;
+    QuotaPanelView *tint = panel_view(frame);
+    tint.fill = [NSColor colorWithName:@"QuotaSideSurface" dynamicProvider:^NSColor *(NSAppearance *appearance) {
+        NSString *mode = [appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+        return [NSColor colorWithWhite:[mode isEqualToString:NSAppearanceNameDarkAqua] ? 0.16 : 0.975 alpha:0.93];
+    }];
+    [surface addSubview:tint];
+    NSScrollView *scroll = [[[NSScrollView alloc] initWithFrame:frame] autorelease];
+    scroll.drawsBackground = NO;
+    scroll.hasVerticalScroller = NSHeight(content.frame) > height;
+    scroll.scrollerStyle = NSScrollerStyleOverlay;
+    scroll.autohidesScrollers = YES;
+    scroll.documentView = content;
+    [surface addSubview:scroll];
+    [_side setContentSize:frame.size];
+    _side.contentView = surface;
+    [self placeSide];
+    if (_side.parentWindow != parent) [parent addChildWindow:_side ordered:NSWindowAbove];
+    [_side orderFront:nil];
 }
 
 - (NSView *)makeContent {
@@ -397,72 +615,42 @@ static void account_avatar(NSView *row, NSString *name, BOOL active) {
     BOOL showQuota = _page == 0;
     CGFloat width = PanelWidth - PanelInset * 2;
     QuotaPanelView *document = panel_view(NSMakeRect(0, 0, width, 0));
-    if (showQuota && accounts.count) {
-        document.fill = [NSColor.labelColor colorWithAlphaComponent:0.045];
-        document.cornerRadius = 10;
-    }
     CGFloat y = 0;
     for (NSDictionary *account in accounts) {
-        CGFloat cardWidth = width - 1;
-        QuotaPanelView *row = panel_view(NSMakeRect(0, y, cardWidth, RowHeight));
+        CGFloat rowWidth = width - 1;
+        QuotaPanelView *row = panel_view(NSMakeRect(0, y, rowWidth, RowHeight));
         row.identifier = account[@"name"];
         BOOL active = [account[@"active"] boolValue];
+        BOOL selected = _sideKind == QuotaSideAccount && [_sideAccount isEqualToString:row.identifier];
+        row.cornerRadius = 8;
+        if (selected) row.fill = [NSColor.controlAccentColor colorWithAlphaComponent:0.14];
         account_avatar(row, account[@"label"], active);
-        BOOL cached = [account[@"cached"] boolValue];
-        SEL rowAction = showQuota ? @selector(expand:) : @selector(actions:);
-        NSButton *name = button(row, account[@"label"], NSMakeRect(43, 6, showQuota ? 86 : 227, 20),
-                                self, rowAction);
-        name.bordered = NO;
-        name.alignment = NSTextAlignmentLeft;
-        name.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
-        name.lineBreakMode = NSLineBreakByTruncatingTail;
-        name.identifier = account[@"name"];
-        name.toolTip = account[@"label"];
-        if (cached && showQuota) {
-            NSImageView *cache = [NSImageView imageViewWithImage:[NSImage
-                imageWithSystemSymbolName:@"clock.arrow.circlepath" accessibilityDescription:@"缓存额度"]];
-            cache.frame = NSMakeRect(cardWidth - 44, 16, 13, 13);
-            cache.contentTintColor = NSColor.secondaryLabelColor;
-            cache.toolTip = @"缓存额度";
-            [row addSubview:cache];
+        NSString *name = account[@"label"];
+        NSFont *nameFont = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+        CGFloat nameWidth = active ? MIN(171, ceil([name sizeWithAttributes:@{NSFontAttributeName:nameFont}].width) + 6)
+                                   : rowWidth - 71;
+        label(row, name, NSMakeRect(44, 6, nameWidth, 19), nameFont, NSColor.labelColor);
+        if (active && showQuota) {
+            QuotaPanelView *pill = panel_view(NSMakeRect(46 + nameWidth, 8, 47, 15));
+            pill.fill = [NSColor.controlAccentColor colorWithAlphaComponent:0.15];
+            pill.cornerRadius = 6;
+            [row addSubview:pill];
+            NSTextField *activeTag = label(pill, @"当前登录", NSMakeRect(0, 1, 47, 13),
+                                          [NSFont systemFontOfSize:9 weight:NSFontWeightMedium], NSColor.labelColor);
+            activeTag.alignment = NSTextAlignmentCenter;
         }
-        account_metadata(row, account, active, 43, 88);
-
-        if (showQuota) {
-            NSMutableArray *windows = [NSMutableArray arrayWithCapacity:2];
-            if (account[@"five_hour"]) [windows addObject:account[@"five_hour"]];
-            if (account[@"weekly"]) [windows addObject:account[@"weekly"]];
-            for (NSDictionary *other in account[@"other"]) {
-                if (windows.count == 2) break;
-                [windows addObject:other];
-            }
-            const CGFloat metersX = 136;
-            const CGFloat gap = 10;
-            if (windows.count) {
-                CGFloat available = cardWidth - metersX - (cached ? 48 : 30);
-                CGFloat meterWidth = (available - gap * (windows.count - 1)) / windows.count;
-                for (NSUInteger i = 0; i < windows.count; ++i) {
-                    quota_meter(row, windows[i], metersX + i * (meterWidth + gap), meterWidth);
-                }
-            } else {
-                NSString *empty = [account[@"unavailable"] boolValue] ? @"额度暂不可用" : @"暂无额度窗口";
-                label(row, empty, NSMakeRect(metersX, 16, 130, 16),
-                      [NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
-            }
-        }
-
-        BOOL expanded = showQuota && [_expanded isEqualToString:account[@"name"]];
-        NSButton *disclosure = button(row, expanded ? @"▾" : @"›",
-                                      NSMakeRect(cardWidth - 24, 11, 21, 23), self, rowAction);
-        disclosure.bordered = NO;
-        disclosure.font = [NSFont systemFontOfSize:14 weight:NSFontWeightMedium];
-        disclosure.identifier = account[@"name"];
-        disclosure.toolTip = showQuota ? (expanded ? @"收起账号详情" : @"展开账号详情") : @"账号操作";
-        disclosure.accessibilityLabel = [NSString stringWithFormat:@"%@：%@", account[@"label"], disclosure.toolTip];
-        CGFloat height = expanded ? [self addDetails:account to:row y:RowHeight] : RowHeight;
-        [row setFrameSize:NSMakeSize(cardWidth, height)];
+        NSString *summary = account_summary(account, showQuota);
+        label(row, summary, NSMakeRect(44, 26, rowWidth - 70, 15),
+              [NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
+        label(row, @"›", NSMakeRect(rowWidth - 20, 12, 14, 20),
+              [NSFont systemFontOfSize:16 weight:NSFontWeightMedium], NSColor.secondaryLabelColor);
+        NSButton *hit = button(row, @"", row.bounds, self, @selector(actions:));
+        hit.bordered = NO;
+        hit.identifier = account[@"name"];
+        hit.accessibilityLabel = [NSString stringWithFormat:@"%@，%@%@",
+            name, active && showQuota ? @"当前登录，" : @"", summary];
         [document addSubview:row];
-        y += height;
+        y += RowHeight;
     }
     if (accounts.count == 0) {
         label(document, @"暂无监控账号，可通过「管理账号」导入。", NSMakeRect(10, 15, width - 20, 22),
@@ -477,7 +665,7 @@ static void account_avatar(NSView *row, NSString *name, BOOL active) {
     NSButton *reload = toolbar_button(content, @"arrow.clockwise", @"刷新所有账号", PanelWidth - 67,
                                       self, @selector(refresh:));
     reload.enabled = ![panel[@"updating"] boolValue];
-    toolbar_button(content, @"gearshape", @"管理账号", PanelWidth - 39, self, @selector(manage:));
+    _manageButton = toolbar_button(content, @"gearshape", @"管理账号", PanelWidth - 39, self, @selector(manage:));
 
     NSSegmentedControl *segments = [[[QuotaPageSelector alloc] initWithFrame:NSMakeRect(PanelInset, 39, width, 24)] autorelease];
     segments.segmentCount = 2;
@@ -497,7 +685,7 @@ static void account_avatar(NSView *row, NSString *name, BOOL active) {
     scroll.autohidesScrollers = YES;
     scroll.documentView = document;
     [content addSubview:scroll];
-    _scroll = scroll;
+    [self setScrollView:scroll];
 
     CGFloat footerY = AccountsTop + displayHeight;
     NSString *status = @"等待首次刷新";
@@ -510,14 +698,15 @@ static void account_avatar(NSView *row, NSString *name, BOOL active) {
     label(content, status, NSMakeRect(PanelInset + 3, footerY + 5, width - 142, 15),
           [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular],
           NSColor.secondaryLabelColor);
-    if (showQuota) {
-        NSString *hint = [panel[@"active"] length] ? @"小字为重置时间" : @"当前登录未匹配";
-        NSTextField *legend = label(content, hint, NSMakeRect(PanelWidth - PanelInset - 132, footerY + 5, 129, 15),
+    _addButton = nil;
+    if (showQuota && ![panel[@"active"] length]) {
+        NSTextField *hint = label(content, @"当前登录未匹配",
+              NSMakeRect(PanelWidth - PanelInset - 132, footerY + 5, 129, 15),
               [NSFont systemFontOfSize:10], NSColor.secondaryLabelColor);
-        legend.alignment = NSTextAlignmentRight;
-    } else {
-        button(content, @"添加账号…", NSMakeRect(PanelWidth - PanelInset - 76, footerY + 2, 76, 23),
-               self, @selector(addAccount:));
+        hint.alignment = NSTextAlignmentRight;
+    } else if (!showQuota) {
+        _addButton = button(content, @"添加账号…", NSMakeRect(PanelWidth - PanelInset - 76, footerY + 2, 76, 23),
+                            self, @selector(addAccount:));
     }
     return content;
 }
