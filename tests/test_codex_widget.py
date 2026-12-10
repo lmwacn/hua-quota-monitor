@@ -42,13 +42,27 @@ class TemporaryJSONFlowTests(unittest.TestCase):
                 return self
 
         self.workspace = Mock()
+        self.running_app = Mock()
+        self.running_app.processIdentifier.return_value = 100
+        self.running_app.bundleURL.return_value.path.return_value = "/Applications/ChatGPT.app"
+        self.timer = Mock()
+        self.confirmation = Mock()
+        self.confirmation.runModal.return_value = 1000
         modules = {
-            "AppKit": SimpleNamespace(NSWorkspace=Mock(sharedWorkspace=lambda: self.workspace)),
+            "AppKit": SimpleNamespace(
+                NSWorkspace=Mock(sharedWorkspace=lambda: self.workspace),
+                NSRunningApplication=Mock(
+                    runningApplicationsWithBundleIdentifier_=Mock(return_value=[self.running_app])
+                ),
+                NSAlert=Mock(),
+                NSAlertFirstButtonReturn=1000,
+            ),
             "objc": SimpleNamespace(python_method=lambda method: method),
             "Foundation": SimpleNamespace(
-                NSObject=FakeNSObject, NSURL=Mock(), NSTimer=Mock(), NSUserDefaults=Mock(),
+                NSObject=FakeNSObject, NSURL=Mock(), NSTimer=self.timer, NSUserDefaults=Mock(),
             ),
         }
+        modules["AppKit"].NSAlert.alloc.return_value.init.return_value = self.confirmation
         with patch.dict(sys.modules, modules), patch("src.codex_widget.UsageMonitor"), patch(
             "src.codex_widget.QuotaService"
         ):
@@ -76,6 +90,25 @@ class TemporaryJSONFlowTests(unittest.TestCase):
             self.controller.finishWebAuthorization_(("临时授权", b"{}", None, None, True))
         write.assert_not_called()
         self.workspace.selectFile_inFileViewerRootedAtPath_.assert_not_called()
+
+    def test_switch_from_menu_keeps_desktop_running_without_project_sync(self) -> None:
+        self.controller._switch_in_running_app = Mock()
+        self.controller.switchAccount_(Mock(representedObject=lambda: "second"))
+        self.controller._switch_in_running_app.assert_called_once_with(
+            "second", 100, Path("/Applications/ChatGPT.app")
+        )
+        self.running_app.terminate.assert_not_called()
+        self.workspace.openURL_.assert_not_called()
+
+    def test_switch_from_menu_still_waits_for_exit_with_project_sync(self) -> None:
+        self.controller.project_sync = Mock()
+        self.controller._switch_in_running_app = Mock()
+        self.controller.switchAccount_(Mock(representedObject=lambda: "second"))
+        self.running_app.terminate.assert_called_once_with()
+        self.timer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_.assert_called_once_with(
+            0.25, self.controller, "checkChatGPTExit:", None, True
+        )
+        self.controller._switch_in_running_app.assert_not_called()
 
 
 class CodexWidgetFormattingTests(unittest.TestCase):

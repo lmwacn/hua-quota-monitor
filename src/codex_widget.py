@@ -12,6 +12,7 @@ from time import monotonic
 from typing import Any
 
 from src.dashboard_server import DEFAULT_DASHBOARD_PORT, create_dashboard_server
+from src.desktop_account_switch import DesktopReloadError, switch_running_desktop
 from src.local_project_sync import LocalProjectSync
 from src.quota_service import QuotaService
 from src.rate_windows import rate_limit_windows
@@ -361,8 +362,12 @@ def _run_menubar_impl(
                 if name == self.active_name:
                     self._info(submenu, "ChatGPT 当前账号")
                 elif self.account_store is not None:
+                    title = (
+                        "切换到此账号并重启 ChatGPT" if self.project_sync is not None
+                        else "切换 ChatGPT 登录账号"
+                    )
                     self._action(
-                        submenu, "切换到此账号并重启 ChatGPT", "switchAccount:", name
+                        submenu, title, "switchAccount:", name
                     )
                 if self.account_store is not None:
                     self._action(
@@ -506,12 +511,15 @@ def _run_menubar_impl(
                 display_name = _profile_display_name(self.account_store.get_account(name))
             except Exception:
                 display_name = name
+            restart_app = self.project_sync is not None
             alert = AppKit.NSAlert.alloc().init()
-            alert.setMessageText_(f"切换到“{display_name}”并重启 ChatGPT？")
-            alert.setInformativeText_(
-                "将先请求 ChatGPT 正常退出，最多等待 10 秒；不会强制结束进程。"
-            )
-            alert.addButtonWithTitle_("切换并重启")
+            if restart_app:
+                alert.setMessageText_(f"切换到“{display_name}”并重启 ChatGPT？")
+                alert.setInformativeText_("ChatGPT 将正常退出并同步本地项目，然后重新打开。")
+            else:
+                alert.setMessageText_(f"切换 ChatGPT 登录到“{display_name}”？")
+                alert.setInformativeText_("已打开的窗口会保留，Codex 将短暂断开并重新连接。")
+            alert.addButtonWithTitle_("切换并重启" if restart_app else "切换")
             alert.addButtonWithTitle_("取消")
             if alert.runModal() != AppKit.NSAlertFirstButtonReturn:
                 return
@@ -522,6 +530,16 @@ def _run_menubar_impl(
             ))
             if not running:
                 self._activate_in_background(name)
+                return
+            if not restart_app:
+                bundle_url = running[0].bundleURL()
+                if len(running) != 1 or bundle_url is None:
+                    self.switch_in_progress = False
+                    self._alert("切换已取消", "无法唯一识别 ChatGPT 桌面应用。")
+                    return
+                self._switch_in_running_app(
+                    name, int(running[0].processIdentifier()), Path(str(bundle_url.path()))
+                )
                 return
             for application in running:
                 application.terminate()
@@ -919,6 +937,31 @@ def _run_menubar_impl(
                 timer.invalidate()
                 self.switch_in_progress = False
                 self._alert("切换已取消", "ChatGPT 在 10 秒内未退出，账号文件未更改。")
+
+        @objc.python_method
+        def _switch_in_running_app(self, name: str, app_pid: int, bundle: Path) -> None:
+            def activate() -> None:
+                error = None
+                activated = True
+                try:
+                    switch_running_desktop(app_pid, bundle, self.account_store, name)
+                except DesktopReloadError as exc:
+                    error = str(exc)
+                except Exception as exc:
+                    error, activated = str(exc), False
+                self.performSelectorOnMainThread_withObject_waitUntilDone_(
+                    "finishRunningSwitch:", (activated, error), False
+                )
+            Thread(target=activate, name="codex-desktop-switch", daemon=True).start()
+
+        def finishRunningSwitch_(self, payload: tuple[bool, str | None]) -> None:
+            activated, error = payload
+            self.switch_in_progress = False
+            if activated:
+                self.refreshAll_(None)
+            if error:
+                title = "登录文件已更新，需确认桌面账号" if activated else "切换已取消"
+                self._alert(title, error)
 
         @objc.python_method
         def _activate_in_background(self, name: str) -> None:
