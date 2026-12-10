@@ -21,7 +21,15 @@
 
 ### macOS 菜单栏与多账号管理
 
-![macOS 菜单栏与多账号管理](docs/images/menubar-accounts.png)
+以下截图使用示例账号和模拟额度，由 Go 版 macOS 原生界面渲染。
+
+| 多账号额度 | 深色模式与低额度提醒 |
+| --- | --- |
+| ![浅色模式：置顶账号的周额度与重置卡倒计时，备用账号的五小时和周额度](docs/images/menubar-accounts.png) | ![深色模式：18% 周额度显示黄色仪表，耗尽的周额度显示红色 0%](docs/images/menubar-dark.png) |
+
+点击目标账号的「切换登录」，侧边确认框会提示 Codex 将重新连接。点击「确认切换」后才会执行。
+
+<img src="docs/images/menubar-switch.png" width="563" alt="个人账号的切换登录按钮右侧显示确认框，包含取消和确认切换选项">
 
 ### Web 额度趋势面板
 
