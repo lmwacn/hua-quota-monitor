@@ -403,8 +403,14 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     label(content, _model[@"panel"][@"switch_message"], NSMakeRect(12, 33, 188, 18),
           [NSFont systemFontOfSize:12], NSColor.secondaryLabelColor);
     NSButton *cancel = button(content, @"取消", NSMakeRect(58, 53, 56, 24), self, @selector(cancelSwitch:));
-    NSButton *confirm = button(content, @"确认切换", NSMakeRect(116, 53, 84, 24), self, @selector(confirmSwitch:));
+    QuotaPanelView *primary = panel_view(NSMakeRect(116, 55, 84, 20));
+    primary.fill = NSColor.controlAccentColor;
+    primary.cornerRadius = 5;
+    [content addSubview:primary];
+    NSButton *confirm = button(primary, @"确认切换", primary.bounds, self, @selector(confirmSwitch:));
     cancel.controlSize = confirm.controlSize = NSControlSizeSmall;
+    confirm.bordered = NO;
+    confirm.contentTintColor = NSColor.whiteColor;
     confirm.identifier = target;
     _switchPopover = [[NSPopover alloc] init];
     _switchPopover.behavior = NSPopoverBehaviorApplicationDefined;
