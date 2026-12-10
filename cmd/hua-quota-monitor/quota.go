@@ -33,6 +33,8 @@ type quotaResult struct {
 	Err          error
 }
 
+var errLoginExpired = errors.New("登录态无效或已过期，请重新授权")
+
 type quotaClient struct {
 	base  string
 	http  *http.Client
@@ -163,7 +165,7 @@ func (q quotaClient) get(ctx context.Context, endpoint string, auth credentials)
 			defer response.Body.Close()
 			switch {
 			case response.StatusCode == 401 || response.StatusCode == 403:
-				return nil, fmt.Errorf("HTTP %d：登录态无效或已过期，请重新授权", response.StatusCode)
+				return nil, fmt.Errorf("HTTP %d：%w", response.StatusCode, errLoginExpired)
 			case response.StatusCode != 200:
 				return nil, fmt.Errorf("额度接口返回 HTTP %d", response.StatusCode)
 			}

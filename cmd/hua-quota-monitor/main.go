@@ -442,8 +442,7 @@ func (c *menuController) renderLocked() {
 	accounts = append(accounts, management...)
 	model.Items = append(model.Items, divider(), menuEntry{Title: "账号监控", Children: accounts},
 		action("刷新所有账号", "refresh"), balance, divider(), action("退出", "quit"))
-	management = append(management, divider(), balance, action("退出", "quit"))
-	model.Panel = c.panelModelLocked(main, management)
+	model.Panel = c.panelModelLocked(main, management, []menuEntry{balance, action("退出", "quit")})
 	encoded, err := json.Marshal(model)
 	if err == nil {
 		withCString(string(encoded), func(value *C.char) { C.update_menu(value) })

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -19,27 +20,30 @@ type panelWindow struct {
 }
 
 type panelAccount struct {
-	Name        string        `json:"name"`
-	Label       string        `json:"label"`
-	Plan        string        `json:"plan,omitempty"`
-	Active      bool          `json:"active,omitempty"`
-	Selected    bool          `json:"selected,omitempty"`
-	Cached      bool          `json:"cached,omitempty"`
-	Unavailable bool          `json:"unavailable,omitempty"`
-	FiveHour    *panelWindow  `json:"five_hour,omitempty"`
-	Weekly      *panelWindow  `json:"weekly,omitempty"`
-	Other       []panelWindow `json:"other,omitempty"`
-	Detail      []string      `json:"detail,omitempty"`
-	Actions     []menuEntry   `json:"actions"`
+	Name         string        `json:"name"`
+	Label        string        `json:"label"`
+	Plan         string        `json:"plan,omitempty"`
+	Active       bool          `json:"active,omitempty"`
+	Selected     bool          `json:"selected,omitempty"`
+	Cached       bool          `json:"cached,omitempty"`
+	Unavailable  bool          `json:"unavailable,omitempty"`
+	FiveHour     *panelWindow  `json:"five_hour,omitempty"`
+	Weekly       *panelWindow  `json:"weekly,omitempty"`
+	Other        []panelWindow `json:"other,omitempty"`
+	AuthRequired bool          `json:"auth_required,omitempty"`
+	CardHint     string        `json:"card_hint,omitempty"`
+	Detail       []menuEntry   `json:"detail,omitempty"`
+	Actions      []menuEntry   `json:"actions"`
 }
 
 type panelModel struct {
-	Active     string         `json:"active,omitempty"`
-	Updating   bool           `json:"updating,omitempty"`
-	Updated    string         `json:"updated,omitempty"`
-	HasError   bool           `json:"has_error,omitempty"`
-	Accounts   []panelAccount `json:"accounts"`
-	Management []menuEntry    `json:"management"`
+	Active    string         `json:"active,omitempty"`
+	Updating  bool           `json:"updating,omitempty"`
+	Updated   string         `json:"updated,omitempty"`
+	HasError  bool           `json:"has_error,omitempty"`
+	Accounts  []panelAccount `json:"accounts"`
+	Additions []menuEntry    `json:"additions"`
+	Settings  []menuEntry    `json:"settings"`
 }
 
 func panelWindowFor(window quotaWindow) panelWindow {
@@ -81,27 +85,21 @@ func panelAccountFor(item profile, result quotaResult, selected string) panelAcc
 			account.Other = append(account.Other, cell)
 		}
 	}
-	for _, entry := range accountSupplement(result) {
-		if entry.Title == "" || entry.Separator {
-			continue
-		}
-		if len(entry.Children) > 0 {
-			expiry := make([]string, 0, len(entry.Children))
-			for _, children := range entry.Children {
-				expiry = append(expiry, children.Title)
-			}
-			account.Detail = append(account.Detail, entry.Title+" · "+strings.Join(expiry, "、"))
-		} else {
-			account.Detail = append(account.Detail, entry.Title)
-		}
+	account.Detail = accountSupplement(result)
+	account.AuthRequired = errors.Is(result.Err, errLoginExpired)
+	count := numeric(mapAt(result.Usage, "rate_limit_reset_credits")["available_count"])
+	if count != nil && *count > 0 {
+		account.CardHint = fmt.Sprintf("重置卡 %.0f 张", *count)
+	} else if count == nil && len(listAt(result.Reset, "credits")) > 0 {
+		account.CardHint = fmt.Sprintf("重置卡 %d 张", len(listAt(result.Reset, "credits")))
 	}
 	return account
 }
 
-func (c *menuController) panelModelLocked(selected string, management []menuEntry) panelModel {
+func (c *menuController) panelModelLocked(selected string, additions, settings []menuEntry) panelModel {
 	panel := panelModel{
 		Updating: c.refreshing || c.mutating, HasError: c.refreshError != nil,
-		Management: management, Accounts: make([]panelAccount, 0, len(c.profiles)),
+		Additions: additions, Settings: settings, Accounts: make([]panelAccount, 0, len(c.profiles)),
 	}
 	var newest time.Time
 	for _, item := range c.profiles {

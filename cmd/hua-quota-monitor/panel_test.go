@@ -3,7 +3,8 @@
 package main
 
 import (
-	"strings"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -36,8 +37,8 @@ func TestPanelSeparatesQuotaWindowsAndMarksMissingData(t *testing.T) {
 	if len(row.Other) != 1 || row.Other[0].Label != "审查 · 周额度" || row.Other[0].Remaining != "96%" {
 		t.Fatalf("附加窗口混入了主周额度：%+v", row.Other)
 	}
-	if detail := strings.Join(row.Detail, " "); !strings.Contains(detail, "缓存：18:49:00") {
-		t.Fatalf("详情缺少缓存时间：%s", detail)
+	if !slices.ContainsFunc(row.Detail, func(entry menuEntry) bool { return entry.Title == "缓存：18:49:00" }) {
+		t.Fatalf("详情缺少缓存时间：%v", row.Detail)
 	}
 }
 
@@ -54,7 +55,7 @@ func TestPanelLabelsLoginSeparatelyFromTopBarAccount(t *testing.T) {
 			"second": {Usage: usage, Windows: quotaWindows(usage)},
 		},
 	}
-	panel := controller.panelModelLocked("second", nil)
+	panel := controller.panelModelLocked("second", nil, nil)
 	if panel.Active != "同名" || len(panel.Accounts) != 2 || !panel.Accounts[0].Active ||
 		panel.Accounts[0].Selected || !panel.Accounts[1].Selected {
 		t.Fatalf("同名账号使登录身份与展示设置混淆：%+v", panel)
@@ -63,5 +64,19 @@ func TestPanelLabelsLoginSeparatelyFromTopBarAccount(t *testing.T) {
 	if monthly.FiveHour != nil || monthly.Weekly != nil || len(monthly.Other) != 1 ||
 		monthly.Other[0].Label != "月额度" || monthly.Other[0].Remaining != "79%" {
 		t.Fatalf("只有月额度时错误展示了周或五小时额度：%+v", monthly)
+	}
+}
+
+func TestPanelAccountWarningsAndCards(t *testing.T) {
+	result := quotaResult{Err: errors.Join(errors.New("重置卡查询失败"), errLoginExpired), Reset: object{"credits": []any{object{}}}}
+	row := panelAccountFor(profile{}, result, "")
+	if !row.AuthRequired || row.CardHint != "重置卡 1 张" {
+		t.Fatal(row)
+	}
+	result.Err = errors.New("网络异常")
+	result.Usage = object{"rate_limit_reset_credits": object{"available_count": float64(0)}}
+	row = panelAccountFor(profile{}, result, "")
+	if row.AuthRequired || row.CardHint != "" {
+		t.Fatal(row)
 	}
 }
