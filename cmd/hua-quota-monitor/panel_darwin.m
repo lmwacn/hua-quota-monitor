@@ -5,7 +5,8 @@ static const CGFloat PanelWidth = 294;
 static const CGFloat PanelInset = 11;
 static const CGFloat AccountsTop = 40;
 static const CGFloat AccountsHeightLimit = 404;
-static const CGFloat RowHeight = 72;
+static const CGFloat RowHeight = 88;
+static const CGFloat RingColumnWidth = 102;
 
 
 @interface QuotaPanelView : NSView
@@ -145,12 +146,25 @@ static void quota_meter(NSView *row, NSDictionary *window, CGFloat x, CGFloat wi
     }
 }
 
-static NSArray *quota_windows(NSDictionary *account) {
-    NSMutableArray *windows = [NSMutableArray array];
-    if (account[@"five_hour"]) [windows addObject:account[@"five_hour"]];
-    if (account[@"weekly"]) [windows addObject:account[@"weekly"]];
-    [windows addObjectsFromArray:account[@"other"] ?: @[]];
-    return windows;
+static NSString *quota_ring(NSView *row, NSDictionary *window, CGFloat x, NSString *emptyCaption) {
+    NSString *period = window[@"label"];
+    if ([period isEqualToString:@"周额度"]) period = @"本周";
+    if ([period isEqualToString:@"月额度"]) period = @"本月";
+    NSString *caption = period.length ? [period stringByAppendingString:@"剩余"] : emptyCaption;
+    QuotaRing *ring = [[[QuotaRing alloc] initWithFrame:NSMakeRect(x + (RingColumnWidth - 48) / 2, 4, 48, 48)] autorelease];
+    ring.windowData = window;
+    ring.accessibilityElement = NO;
+    [row addSubview:ring];
+    label(row, caption, NSMakeRect(x, 53, RingColumnWidth, 15),
+          [NSFont systemFontOfSize:10 weight:NSFontWeightMedium], NSColor.secondaryLabelColor).alignment = NSTextAlignmentCenter;
+    NSString *summary = window ? [NSString stringWithFormat:@"%@ %@", caption, window[@"remaining"]] : caption;
+    if ([window[@"reset"] length]) {
+        NSString *reset = [window[@"reset"] stringByAppendingString:@" 重置"];
+        label(row, reset, NSMakeRect(x, 68, RingColumnWidth, 15),
+              [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular], NSColor.secondaryLabelColor).alignment = NSTextAlignmentCenter;
+        summary = [NSString stringWithFormat:@"%@，%@", summary, reset];
+    }
+    return summary;
 }
 
 @interface QuotaPanelController () <NSPopoverDelegate> {
@@ -368,7 +382,7 @@ static NSArray *quota_windows(NSDictionary *account) {
                 [view setFrameOrigin:NSMakePoint(NSMinX(view.frame), NSMinY(view.frame) + delta)];
             }
         }
-        self->_popover.contentSize = NSMakeSize(PanelWidth, AccountsTop + size.height + 34);
+        self->_popover.contentSize = NSMakeSize(NSWidth(content.frame), AccountsTop + size.height + 34);
         if (t >= 1) [self finishDisclosure];
     }];
     [NSRunLoop.mainRunLoop addTimer:_disclosureTimer forMode:NSRunLoopCommonModes];
@@ -437,14 +451,10 @@ static NSArray *quota_windows(NSDictionary *account) {
     QuotaPanelView *row = panel_view(NSMakeRect(0, RowHeight, width, 0));
     [parent addSubview:row];
     CGFloat y = 0;
-    NSArray *windows = quota_windows(account);
-    if (windows.count == 1 && [windows[0][@"reset"] length]) {
-        NSString *reset = [windows[0][@"reset"] stringByAppendingString:@" 重置"];
-        label(row, reset, NSMakeRect(18, y, width - 36, 17),
-              [NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
-        y += 19;
-    }
-    for (NSUInteger index = 0; windows.count > 1 && index < windows.count; index += 2) {
+    NSArray *windows = account[@"other"];
+    // 没有主周或五小时窗口时，首个其他窗口已显示在圆环中。
+    NSUInteger first = !account[@"weekly"] && !account[@"five_hour"] ? 1 : 0;
+    for (NSUInteger index = first; index < windows.count; index += 2) {
         BOOL pair = index + 1 < windows.count;
         CGFloat full = width - 32;
         CGFloat meterWidth = pair ? (full - 16) / 2 : full;
@@ -477,7 +487,14 @@ static NSArray *quota_windows(NSDictionary *account) {
 
 - (NSView *)makeContent {
     NSDictionary *panel = _model[@"panel"];
-    CGFloat width = PanelWidth - PanelInset * 2;
+    CGFloat panelWidth = PanelWidth;
+    for (NSDictionary *account in self.accounts) {
+        if (account[@"weekly"] && account[@"five_hour"]) {
+            panelWidth += RingColumnWidth;
+            break;
+        }
+    }
+    CGFloat width = panelWidth - PanelInset * 2;
     QuotaPanelView *document = panel_view(NSMakeRect(0, 0, width, 0));
     CGFloat y = 0;
     for (NSDictionary *account in self.accounts) {
@@ -496,7 +513,8 @@ static NSArray *quota_windows(NSDictionary *account) {
         NSString *plan = account[@"plan"];
         CGFloat top = active && !meta.count ? 25 : 11;
         CGFloat left = 20;
-        CGFloat right = width - 78;
+        BOOL dual = account[@"weekly"] && account[@"five_hour"];
+        CGFloat right = width - RingColumnWidth * (dual ? 2 : 1);
         CGFloat headingWidth = right - left - (pinned ? 49 : 28);
         NSFont *planFont = [NSFont systemFontOfSize:10 weight:NSFontWeightMedium];
         CGFloat planWidth = plan.length ? MIN(62, ceil([plan sizeWithAttributes:@{NSFontAttributeName:planFont}].width) + 5) : 0;
@@ -512,20 +530,12 @@ static NSArray *quota_windows(NSDictionary *account) {
             label(row, plan, NSMakeRect(nextX, top + 3, planWidth, 16), planFont, NSColor.secondaryLabelColor);
             nextX += planWidth + 3;
         }
-        NSDictionary *window = account[@"summary"];
-        NSString *period = window[@"label"];
-        if ([period isEqualToString:@"周额度"]) period = @"本周";
-        if ([period isEqualToString:@"月额度"]) period = @"本月";
-        NSString *summary = window ? [NSString stringWithFormat:@"%@剩余 %@", period, window[@"remaining"]] :
-            ([account[@"unavailable"] boolValue] ? @"额度暂不可用" : @"暂无额度");
-        QuotaRing *ring = [[[QuotaRing alloc] initWithFrame:NSMakeRect(width - 61, 4, 48, 48)] autorelease];
-        ring.windowData = window;
-        ring.accessibilityElement = NO;
-        [row addSubview:ring];
-        NSString *caption = period.length ? [period stringByAppendingString:@"剩余"] : summary;
-        NSTextField *periodLabel = label(row, caption, NSMakeRect(width - 75, 53, 76, 16),
-            [NSFont systemFontOfSize:10 weight:NSFontWeightMedium], NSColor.secondaryLabelColor);
-        periodLabel.alignment = NSTextAlignmentCenter;
+        NSString *emptyCaption = [account[@"unavailable"] boolValue] ? @"额度暂不可用" : @"暂无额度";
+        NSString *summary = quota_ring(row, account[@"summary"], width - RingColumnWidth, emptyCaption);
+        if (dual) {
+            NSString *shortWindow = quota_ring(row, account[@"five_hour"], right, emptyCaption);
+            summary = [NSString stringWithFormat:@"%@，%@", summary, shortWindow];
+        }
         NSString *subtitle = [meta componentsJoinedByString:@" · "];
         NSButton *hit = button(row, @"", row.bounds, self, @selector(expand:));
         hit.bordered = NO;
@@ -592,13 +602,13 @@ static NSArray *quota_windows(NSDictionary *account) {
     [document setFrameSize:NSMakeSize(width, y)];
     CGFloat displayHeight = MIN(y, AccountsHeightLimit);
     CGFloat footerY = AccountsTop + displayHeight;
-    QuotaPanelView *content = panel_view(NSMakeRect(0, 0, PanelWidth, footerY + 34));
+    QuotaPanelView *content = panel_view(NSMakeRect(0, 0, panelWidth, footerY + 34));
     label(content, @"Codex 额度", NSMakeRect(PanelInset + 3, 10, 160, 21),
           [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold], NSColor.labelColor);
-    NSButton *reload = toolbar_button(content, @"arrow.clockwise", @"刷新所有账号", PanelWidth - 67,
+    NSButton *reload = toolbar_button(content, @"arrow.clockwise", @"刷新所有账号", panelWidth - 67,
                                       self, @selector(refresh:));
     reload.enabled = ![panel[@"updating"] boolValue];
-    toolbar_button(content, @"gearshape", @"设置", PanelWidth - 39, self, @selector(manage:));
+    toolbar_button(content, @"gearshape", @"设置", panelWidth - 39, self, @selector(manage:));
     _scroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(PanelInset, AccountsTop, width, displayHeight)] autorelease];
     _scroll.drawsBackground = NO;
     _scroll.hasVerticalScroller = y > displayHeight;
@@ -613,7 +623,7 @@ static NSArray *quota_windows(NSDictionary *account) {
     else if (self.accounts.count && ![panel[@"active"] length]) status = [status stringByAppendingString:@" · 当前登录未匹配"];
     label(content, status, NSMakeRect(PanelInset + 3, footerY + 9, width - 90, 16),
           [NSFont systemFontOfSize:10], NSColor.secondaryLabelColor);
-    button(content, @"添加账号…", NSMakeRect(PanelWidth - PanelInset - 82, footerY + 5, 82, 24),
+    button(content, @"添加账号…", NSMakeRect(panelWidth - PanelInset - 82, footerY + 5, 82, 24),
            self, @selector(addAccount:));
     return content;
 }
