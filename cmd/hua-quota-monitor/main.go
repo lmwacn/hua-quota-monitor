@@ -702,7 +702,12 @@ func quotaMenuAction(value *C.char) {
 			c.change(func() error { return c.store.change(name, "delete", "", nil) })
 		}
 	case "activate":
-		if confirm("切换到「"+item.Label+"」？", "Codex 会短暂断开并重新连接，桌面窗口会保留。") {
+		if !confirm("切换到「"+item.Label+"」？", "Codex 会短暂断开并重新连接，桌面窗口会保留。") {
+			return
+		}
+		fallthrough
+	case "activate-confirmed":
+		if !item.Active {
 			c.change(func() error { return c.activate(name) })
 		}
 	case "reveal":

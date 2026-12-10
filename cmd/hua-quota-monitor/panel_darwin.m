@@ -194,6 +194,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     id _globalMonitor;
     BOOL _trackingMenu;
     NSString *_expanded;
+    NSString *_switchTarget;
     BOOL _userChoseRow;
     NSTimer *_disclosureTimer;
 }
@@ -218,6 +219,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     _disclosureTimer = nil;
     [self stopOutsideMonitoring];
     [_expanded release];
+    [_switchTarget release];
     _popover.delegate = nil;
     [_popover close];
     [_popover release];
@@ -235,6 +237,16 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         }
         [_model release];
         _model = [model retain];
+    }
+    if (_switchTarget) {
+        BOOL available = NO;
+        for (NSDictionary *account in self.accounts) {
+            if ([account[@"name"] isEqualToString:_switchTarget] && ![account[@"active"] boolValue]) available = YES;
+        }
+        if (!available || [_model[@"panel"][@"account_busy"] boolValue]) {
+            [_switchTarget release];
+            _switchTarget = nil;
+        }
     }
     if (_popover.shown && !_trackingMenu) [self rebuild];
 }
@@ -290,6 +302,8 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     _expanded = nil;
     _scroll = nil;
     _userChoseRow = NO;
+    [_switchTarget release];
+    _switchTarget = nil;
 }
 
 - (void)toggle:(NSStatusBarButton *)sender {
@@ -417,6 +431,32 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     }
 }
 
+- (void)requestSwitch:(NSButton *)sender {
+    NSString *target = [sender.identifier substringFromIndex:[@"activate:" length]];
+    [_switchTarget release];
+    _switchTarget = [target copy];
+    [self rebuild];
+    for (NSView *row in _scroll.documentView.subviews) {
+        if ([row.identifier isEqualToString:_switchTarget]) {
+            [row scrollRectToVisible:NSMakeRect(0, 0, NSWidth(row.frame), MIN(110, NSHeight(row.frame)))];
+            break;
+        }
+    }
+}
+
+- (void)cancelSwitch:(NSButton *)sender {
+    [_switchTarget release];
+    _switchTarget = nil;
+    [self rebuild];
+}
+
+- (void)confirmSwitch:(NSButton *)sender {
+    if (![_switchTarget isEqualToString:sender.identifier]) return;
+    NSString *action = [@"activate-confirmed:" stringByAppendingString:_switchTarget];
+    [self cancelSwitch:nil];
+    quotaMenuAction((char *)action.UTF8String);
+}
+
 - (void)performAccountAction:(NSButton *)sender {
     NSString *action = [[sender.identifier copy] autorelease];
     if (![action hasPrefix:@"select:"]) [_popover close];
@@ -515,7 +555,9 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     for (NSDictionary *account in self.accounts) {
         BOOL dual = account[@"weekly"] && account[@"five_hour"];
         BOOL hasStatus = [account[@"cached"] boolValue] || [account[@"auth_required"] boolValue];
-        CGFloat tileY = hasStatus ? 54 : 35;
+        BOOL confirming = [_switchTarget isEqualToString:account[@"name"]];
+        CGFloat promptY = hasStatus ? 54 : 35;
+        CGFloat tileY = promptY + (confirming ? 54 : 0);
         CGFloat tileHeight = dual ? TileHeight : 61;
         CGFloat baseHeight = tileY + tileHeight + 6;
         QuotaAccountRow *row = [[[QuotaAccountRow alloc] initWithFrame:NSMakeRect(0, y, width, baseHeight)] autorelease];
@@ -592,8 +634,10 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
                 control.contentTintColor = NSColor.secondaryLabelColor;
                 [row addSubview:control];
             } else {
+                if (confirming) continue;
                 control = button(row, [title stringByAppendingString:@" ›"], NSMakeRect(width - 77, 6, 70, 23),
-                                 self, @selector(performAccountAction:));
+                                 self, @selector(requestSwitch:));
+                control.enabled = ![panel[@"account_busy"] boolValue];
                 control.bordered = NO;
                 control.wantsLayer = YES;
                 control.layer.cornerRadius = 5;
@@ -605,6 +649,15 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             control.identifier = action;
             control.accessibilityLabel = [NSString stringWithFormat:@"%@ %@", title, name];
             control.toolTip = pin ? @"移到首行并在菜单栏显示此账号的额度" : control.accessibilityLabel;
+        }
+        if (confirming) {
+            label(row, @"切换后 Codex 将重新连接，桌面窗口会保留。", NSMakeRect(12, promptY, width - 24, 18),
+                  [NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
+            NSButton *cancel = button(row, @"取消", NSMakeRect(width - 142, promptY + 20, 52, 24), self, @selector(cancelSwitch:));
+            NSButton *confirm = button(row, @"确认切换", NSMakeRect(width - 88, promptY + 20, 78, 24), self, @selector(confirmSwitch:));
+            cancel.controlSize = confirm.controlSize = NSControlSizeSmall;
+            confirm.identifier = account[@"name"];
+            confirm.accessibilityLabel = [@"确认切换到 " stringByAppendingString:name];
         }
         if (subtitle.length) {
             NSTextField *status = label(row, subtitle, NSMakeRect(14, 33, width - 28, 16),
