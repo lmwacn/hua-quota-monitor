@@ -792,7 +792,7 @@ func quotaMenuAction(value *C.char) {
 
 func (c *menuController) switchMessage() string {
 	if c.services.watch {
-		return "桌面客户端将正常退出，同步本地项目后重新打开。"
+		return "退出客户端，同步项目后重启。"
 	}
-	return "Codex 将重新连接，桌面窗口会保留。"
+	return "Codex 重连，保留当前窗口。"
 }

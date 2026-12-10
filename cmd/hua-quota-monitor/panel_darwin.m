@@ -397,16 +397,13 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     for (NSDictionary *account in self.accounts) {
         if ([account[@"name"] isEqualToString:target]) { name = account[@"label"]; break; }
     }
-    QuotaPanelView *content = panel_view(NSMakeRect(0, 0, 212, 103));
+    QuotaPanelView *content = panel_view(NSMakeRect(0, 0, 212, 86));
     label(content, [NSString stringWithFormat:@"切换到「%@」？", name], NSMakeRect(10, 8, 192, 21),
           [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold], NSColor.labelColor);
-    NSTextField *message = [NSTextField wrappingLabelWithString:_model[@"panel"][@"switch_message"] ?: @"Codex 将重新连接，桌面窗口会保留。"];
-    message.frame = NSMakeRect(12, 33, 188, 33);
-    message.font = [NSFont systemFontOfSize:12];
-    message.textColor = NSColor.secondaryLabelColor;
-    [content addSubview:message];
-    NSButton *cancel = button(content, @"取消", NSMakeRect(58, 70, 56, 24), self, @selector(cancelSwitch:));
-    NSButton *confirm = button(content, @"确认切换", NSMakeRect(116, 70, 84, 24), self, @selector(confirmSwitch:));
+    label(content, _model[@"panel"][@"switch_message"], NSMakeRect(12, 33, 188, 18),
+          [NSFont systemFontOfSize:12], NSColor.secondaryLabelColor);
+    NSButton *cancel = button(content, @"取消", NSMakeRect(58, 53, 56, 24), self, @selector(cancelSwitch:));
+    NSButton *confirm = button(content, @"确认切换", NSMakeRect(116, 53, 84, 24), self, @selector(confirmSwitch:));
     cancel.controlSize = confirm.controlSize = NSControlSizeSmall;
     confirm.identifier = target;
     _switchPopover = [[NSPopover alloc] init];
