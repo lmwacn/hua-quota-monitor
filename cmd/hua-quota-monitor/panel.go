@@ -5,15 +5,17 @@ package main
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 )
 
 type panelWindow struct {
-	Label     string `json:"label"`
-	Remaining string `json:"remaining"`
-	Reset     string `json:"reset,omitempty"`
-	Level     string `json:"level,omitempty"`
+	Label     string   `json:"label"`
+	Remaining string   `json:"remaining"`
+	Reset     string   `json:"reset,omitempty"`
+	Level     string   `json:"level,omitempty"`
+	Fraction  *float64 `json:"fraction,omitempty"`
 }
 
 type panelAccount struct {
@@ -33,7 +35,6 @@ type panelAccount struct {
 
 type panelModel struct {
 	Active     string         `json:"active,omitempty"`
-	Selected   string         `json:"selected,omitempty"`
 	Updating   bool           `json:"updating,omitempty"`
 	Updated    string         `json:"updated,omitempty"`
 	HasError   bool           `json:"has_error,omitempty"`
@@ -46,6 +47,8 @@ func panelWindowFor(window quotaWindow) panelWindow {
 	if window.Used != nil {
 		remaining := 100 - int(math.Round(math.Max(0, math.Min(100, *window.Used))))
 		cell.Remaining = fmt.Sprintf("%d%%", remaining)
+		fraction := float64(remaining) / 100
+		cell.Fraction = &fraction
 		switch {
 		case remaining <= 10:
 			cell.Level = "low"
@@ -108,15 +111,10 @@ func (c *menuController) panelModelLocked(selected string, management []menuEntr
 		Management: management, Accounts: make([]panelAccount, 0, len(c.profiles)),
 	}
 	var newest time.Time
-	var activeName string
 	for _, item := range c.profiles {
 		result := c.results[item.Name]
 		if item.Active {
-			activeName = item.Name
 			panel.Active = item.Label
-		}
-		if item.Name == selected {
-			panel.Selected = item.Label
 		}
 		if result.Usage != nil && result.Observed.After(newest) {
 			newest = result.Observed
@@ -127,8 +125,8 @@ func (c *menuController) panelModelLocked(selected string, management []menuEntr
 	if !newest.IsZero() {
 		panel.Updated = newest.Local().Format("15:04")
 	}
-	if activeName == selected {
-		panel.Selected = ""
-	}
+	sort.SliceStable(panel.Accounts, func(i, j int) bool {
+		return panel.Accounts[i].Active && !panel.Accounts[j].Active
+	})
 	return panel
 }

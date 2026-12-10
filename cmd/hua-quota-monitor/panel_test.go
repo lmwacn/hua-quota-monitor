@@ -29,7 +29,8 @@ func TestPanelSeparatesQuotaWindowsAndMarksMissingData(t *testing.T) {
 	if row.FiveHour == nil || row.FiveHour.Remaining != "暂无" || row.FiveHour.Reset != "01-07 18:49" {
 		t.Fatalf("五小时额度的空值和重置时间有误：%+v", row.FiveHour)
 	}
-	if row.Weekly == nil || row.Weekly.Remaining != "11%" || row.Weekly.Level != "caution" {
+	if row.Weekly == nil || row.Weekly.Remaining != "11%" || row.Weekly.Level != "caution" ||
+		row.Weekly.Fraction == nil || *row.Weekly.Fraction != 0.11 {
 		t.Fatalf("周额度有误：%+v", row.Weekly)
 	}
 	if len(row.Other) != 1 || row.Other[0].Label != "审查 · 周额度" || row.Other[0].Remaining != "96%" {
@@ -47,16 +48,16 @@ func TestPanelLabelsLoginSeparatelyFromTopBarAccount(t *testing.T) {
 	}}}
 	controller := menuController{
 		profiles: []profile{
-			{Name: "first", Label: "同名", Active: true},
 			{Name: "second", Label: "同名", Selected: true},
+			{Name: "first", Label: "同名", Active: true},
 		},
 		results: map[string]quotaResult{
 			"second": {Usage: usage, Windows: quotaWindows(usage)},
 		},
 	}
 	panel := controller.panelModelLocked("second", nil)
-	if panel.Active != "同名" || panel.Selected != "同名" || len(panel.Accounts) != 2 ||
-		!panel.Accounts[0].Active || !panel.Accounts[1].Selected {
+	if panel.Active != "同名" || len(panel.Accounts) != 2 || !panel.Accounts[0].Active ||
+		panel.Accounts[0].Selected || !panel.Accounts[1].Selected {
 		t.Fatalf("同名账号使登录身份与展示设置混淆：%+v", panel)
 	}
 	monthly := panel.Accounts[1]
