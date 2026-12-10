@@ -46,15 +46,17 @@ static NSMenu *make_menu(NSArray *items) {
     return [menu autorelease];
 }
 
-void run_menu(void) {
+void run_menu(const void *icon_data, size_t icon_size) {
     @autoreleasepool {
         NSApplication *app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
         target = [[QuotaMenuTarget alloc] init];
         statusItem = [[NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength] retain];
-        NSImage *icon = [NSImage imageWithSystemSymbolName:@"gauge.with.dots.needle.50percent"
-            accessibilityDescription:@"Codex 额度"];
+        NSData *data = [NSData dataWithBytes:icon_data length:icon_size];
+        NSImage *icon = [[[NSImage alloc] initWithData:data] autorelease];
+        icon.size = NSMakeSize(18, 18);
         icon.template = YES;
+        icon.accessibilityDescription = @"Codex 额度";
         statusItem.button.image = icon;
         statusItem.button.imagePosition = NSImageLeft;
         statusItem.button.title = @"…";

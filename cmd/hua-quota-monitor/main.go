@@ -26,6 +26,8 @@ import (
 	"sync"
 	"time"
 	"unsafe"
+
+	"github.com/lmwacn/hua-quota-monitor/assets"
 )
 
 type menuEntry struct {
@@ -123,7 +125,9 @@ func run() error {
 		displayMessage("无法添加当前账号", bootstrapErr.Error())
 	}
 	go controller.poll(max(60*time.Second, *interval))
-	C.run_menu()
+	icon := C.CBytes(assets.MenubarIcon)
+	defer C.free(icon)
+	C.run_menu(icon, C.size_t(len(assets.MenubarIcon)))
 	return nil
 }
 
