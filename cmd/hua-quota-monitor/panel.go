@@ -32,6 +32,7 @@ type panelAccount struct {
 	Weekly       *panelWindow  `json:"weekly,omitempty"`
 	Other        []panelWindow `json:"other,omitempty"`
 	AuthRequired bool          `json:"auth_required,omitempty"`
+	CardTooltip  string        `json:"card_tooltip,omitempty"`
 	CardHint     string        `json:"card_hint,omitempty"`
 	Detail       []menuEntry   `json:"detail,omitempty"`
 	Actions      []menuEntry   `json:"actions"`
@@ -112,11 +113,28 @@ func panelAccountFor(item profile, result quotaResult, selected string) panelAcc
 		account.CardHint = fmt.Sprintf("重置卡 %d 张", len(listAt(result.Reset, "credits")))
 	}
 	if account.CardHint != "" {
-		if expiry := nextResetCardExpiry(result.Reset, time.Now()); !expiry.IsZero() {
-			account.CardHint += " · 最近到期 " + expiry.Local().Format("2006-01-02 15:04")
+		now := time.Now()
+		if expiry := nextResetCardExpiry(result.Reset, now); !expiry.IsZero() {
+			account.CardHint += " · " + resetCardCountdown(expiry.Sub(now))
+			account.CardTooltip = "最近一张到期时间：" + expiry.Local().Format("2006-01-02 15:04")
 		}
 	}
 	return account
+}
+
+func resetCardCountdown(remaining time.Duration) string {
+	hours := int(remaining / time.Hour)
+	minutes := int(remaining/time.Minute) % 60
+	switch {
+	case hours >= 24:
+		return fmt.Sprintf("还有 %d 天 %d 小时到期", hours/24, hours%24)
+	case hours > 0:
+		return fmt.Sprintf("还有 %d 小时 %d 分钟到期", hours, minutes)
+	case minutes > 0:
+		return fmt.Sprintf("还有 %d 分钟到期", minutes)
+	default:
+		return "不足 1 分钟到期"
+	}
 }
 
 func nextResetCardExpiry(reset object, now time.Time) time.Time {

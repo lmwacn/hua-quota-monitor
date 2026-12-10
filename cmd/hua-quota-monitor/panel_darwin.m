@@ -493,8 +493,10 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             break;
         }
     } else if ([account[@"card_hint"] length]) {
-        label(row, account[@"card_hint"], NSMakeRect(18, y + 5, width - 65, 16),
-              [NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
+        NSTextField *hint = label(row, account[@"card_hint"], NSMakeRect(18, y + 5, width - 65, 16),
+                                  [NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
+        hint.toolTip = account[@"card_tooltip"];
+        hint.accessibilityHelp = hint.toolTip;
     }
     NSButton *more = button(row, @"•••", NSMakeRect(width - 44, y, 32, 24), self, @selector(more:));
     more.bordered = NO;

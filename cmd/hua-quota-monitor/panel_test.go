@@ -109,9 +109,25 @@ func TestNextResetCardExpiry(t *testing.T) {
 	if got := nextResetCardExpiry(reset, now); !got.Equal(want) {
 		t.Fatalf("最近到期时间为 %v，期望 %v", got, want)
 	}
-	at := time.Now().Add(48 * time.Hour)
+	at := time.Now().Add(77*time.Hour + 30*time.Minute)
 	result := quotaResult{Reset: object{"credits": []any{object{"expires_at": at.Format(time.RFC3339)}}}}
-	if hint := panelAccountFor(profile{}, result, "").CardHint; hint != "重置卡 1 张 · 最近到期 "+at.Local().Format("2006-01-02 15:04") {
-		t.Fatal(hint)
+	row := panelAccountFor(profile{}, result, "")
+	if row.CardHint != "重置卡 1 张 · 还有 3 天 5 小时到期" || row.CardTooltip != "最近一张到期时间："+at.Local().Format("2006-01-02 15:04") {
+		t.Fatal(row.CardHint, row.CardTooltip)
+	}
+}
+
+func TestResetCardCountdownBoundaries(t *testing.T) {
+	for remaining, want := range map[time.Duration]string{
+		24 * time.Hour:             "还有 1 天 0 小时到期",
+		24*time.Hour - time.Second: "还有 23 小时 59 分钟到期",
+		time.Hour:                  "还有 1 小时 0 分钟到期",
+		time.Hour - time.Second:    "还有 59 分钟到期",
+		time.Minute:                "还有 1 分钟到期",
+		time.Second:                "不足 1 分钟到期",
+	} {
+		if got := resetCardCountdown(remaining); got != want {
+			t.Errorf("%v: %q, want %q", remaining, got, want)
+		}
 	}
 }
