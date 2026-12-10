@@ -95,3 +95,23 @@ func TestRemainingQuotaColorThresholds(t *testing.T) {
 		}
 	}
 }
+
+func TestNextResetCardExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	reset := object{"credits": []any{
+		object{"expires_at": "2026-12-11T02:30:00+08:00"},
+		object{"expires_at": "invalid"},
+		object{"expires_at": "2026-12-10T12:00:00Z"},
+		object{"expires_at": "2026-12-11T03:00:00+10:00"},
+		object{"expires_at": "2026-12-09T00:00:00Z"},
+	}}
+	want := now.Add(5 * time.Hour)
+	if got := nextResetCardExpiry(reset, now); !got.Equal(want) {
+		t.Fatalf("最近到期时间为 %v，期望 %v", got, want)
+	}
+	at := time.Now().Add(48 * time.Hour)
+	result := quotaResult{Reset: object{"credits": []any{object{"expires_at": at.Format(time.RFC3339)}}}}
+	if hint := panelAccountFor(profile{}, result, "").CardHint; hint != "重置卡 1 张 · 最近到期 "+at.Local().Format("2006-01-02 15:04") {
+		t.Fatal(hint)
+	}
+}

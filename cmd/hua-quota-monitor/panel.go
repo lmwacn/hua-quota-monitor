@@ -111,7 +111,24 @@ func panelAccountFor(item profile, result quotaResult, selected string) panelAcc
 	} else if count == nil && len(listAt(result.Reset, "credits")) > 0 {
 		account.CardHint = fmt.Sprintf("重置卡 %d 张", len(listAt(result.Reset, "credits")))
 	}
+	if account.CardHint != "" {
+		if expiry := nextResetCardExpiry(result.Reset, time.Now()); !expiry.IsZero() {
+			account.CardHint += " · 最近到期 " + expiry.Local().Format("2006-01-02 15:04")
+		}
+	}
 	return account
+}
+
+func nextResetCardExpiry(reset object, now time.Time) time.Time {
+	var next time.Time
+	for _, value := range listAt(reset, "credits") {
+		credit, _ := value.(object)
+		at, err := time.Parse(time.RFC3339Nano, textAt(credit, "expires_at"))
+		if err == nil && at.After(now) && (next.IsZero() || at.Before(next)) {
+			next = at
+		}
+	}
+	return next
 }
 
 func (c *menuController) panelModelLocked(selected string, additions, settings []menuEntry) panelModel {
