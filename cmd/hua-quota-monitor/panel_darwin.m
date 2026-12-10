@@ -1,11 +1,11 @@
 #import "panel.h"
 #include "_cgo_export.h"
 
-static const CGFloat PanelWidth = 342;
+static const CGFloat PanelWidth = 294;
 static const CGFloat PanelInset = 11;
 static const CGFloat AccountsTop = 40;
-static const CGFloat AccountsHeightLimit = 356;
-static const CGFloat RowHeight = 54;
+static const CGFloat AccountsHeightLimit = 404;
+static const CGFloat RowHeight = 84;
 
 
 @interface QuotaPanelView : NSView
@@ -69,9 +69,46 @@ static NSButton *toolbar_button(NSView *parent, NSString *symbol, NSString *titl
 static NSColor *window_color(NSDictionary *window) {
     NSString *level = window[@"level"];
     if ([level isEqualToString:@"low"]) return NSColor.systemRedColor;
-    if ([level isEqualToString:@"caution"]) return NSColor.systemOrangeColor;
-    return NSColor.controlAccentColor;
+    if ([level isEqualToString:@"caution"]) return NSColor.systemYellowColor;
+    return NSColor.systemGreenColor;
 }
+
+@interface QuotaRing : NSView
+@property(nonatomic, retain) NSDictionary *windowData;
+@end
+
+@implementation QuotaRing
+- (void)drawRect:(NSRect)dirtyRect {
+    NSNumber *fraction = self.windowData[@"fraction"];
+    NSColor *color = fraction ? window_color(self.windowData) : NSColor.tertiaryLabelColor;
+    NSRect circle = NSInsetRect(self.bounds, 3, 3);
+    NSBezierPath *track = [NSBezierPath bezierPathWithOvalInRect:circle];
+    track.lineWidth = 4;
+    [[color colorWithAlphaComponent:fraction ? 0.24 : 0.45] setStroke];
+    [track stroke];
+    if (fraction.doubleValue > 0) {
+        NSBezierPath *arc = [NSBezierPath bezierPath];
+        [arc appendBezierPathWithArcWithCenter:NSMakePoint(NSMidX(circle), NSMidY(circle))
+            radius:NSWidth(circle) / 2 startAngle:90 endAngle:90 - 360 * fraction.doubleValue clockwise:YES];
+        arc.lineWidth = track.lineWidth;
+        arc.lineCapStyle = NSLineCapStyleRound;
+        [color setStroke];
+        [arc stroke];
+    }
+    NSString *text = fraction ? self.windowData[@"remaining"] : @"—";
+    NSDictionary *attributes = @{
+        NSFontAttributeName:[NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightSemibold],
+        NSForegroundColorAttributeName:fraction && fraction.doubleValue == 0 ? color : NSColor.labelColor
+    };
+    NSSize size = [text sizeWithAttributes:attributes];
+    [text drawAtPoint:NSMakePoint(NSMidX(self.bounds) - size.width / 2,
+                                  NSMidY(self.bounds) - size.height / 2) withAttributes:attributes];
+}
+- (void)dealloc {
+    [_windowData release];
+    [super dealloc];
+}
+@end
 
 static void quota_meter(NSView *row, NSDictionary *window, CGFloat x, CGFloat width, BOOL showTitle) {
     NSString *value = window[@"remaining"] ?: @"暂无";
@@ -450,11 +487,11 @@ static NSArray *quota_windows(NSDictionary *account) {
         if ([account[@"cached"] boolValue]) [meta addObject:@"缓存"];
         if ([account[@"auth_required"] boolValue]) [meta addObject:@"需重新授权"];
         NSString *subtitle = [meta componentsJoinedByString:@" · "];
-        label(row, expanded ? @"⌄" : @"›", NSMakeRect(4, 13, 14, 20),
+        label(row, expanded ? @"⌄" : @"›", NSMakeRect(3, 9, 14, 20),
               [NSFont systemFontOfSize:14], NSColor.secondaryLabelColor);
-        label(row, name, NSMakeRect(21, subtitle.length ? 5 : 14, width - 145, 20),
+        label(row, name, NSMakeRect(20, 9, width - 104, 21),
               [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold], NSColor.labelColor);
-        label(row, subtitle, NSMakeRect(21, 30, width - 135, 16),
+        label(row, subtitle, NSMakeRect(20, 33, width - 105, 16),
               [NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
         NSDictionary *window = account[@"summary"];
         NSString *period = window[@"label"];
@@ -462,24 +499,28 @@ static NSArray *quota_windows(NSDictionary *account) {
         if ([period isEqualToString:@"月额度"]) period = @"本月";
         NSString *summary = window ? [NSString stringWithFormat:@"%@剩余 %@", period, window[@"remaining"]] :
             ([account[@"unavailable"] boolValue] ? @"额度暂不可用" : @"暂无额度");
-        NSTextField *value = label(row, summary, NSMakeRect(width - 123, 8, 117, 18),
-              [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium], NSColor.labelColor);
-        value.alignment = NSTextAlignmentRight;
+        QuotaRing *ring = [[[QuotaRing alloc] initWithFrame:NSMakeRect(width - 63, 5, 52, 52)] autorelease];
+        ring.windowData = window;
+        ring.accessibilityElement = NO;
+        [row addSubview:ring];
+        NSString *caption = period.length ? [period stringByAppendingString:@"剩余"] : summary;
+        NSTextField *periodLabel = label(row, caption, NSMakeRect(width - 78, 60, 78, 16),
+            [NSFont systemFontOfSize:10 weight:NSFontWeightMedium], NSColor.secondaryLabelColor);
+        periodLabel.alignment = NSTextAlignmentCenter;
         NSButton *hit = button(row, @"", row.bounds, self, @selector(expand:));
         hit.bordered = NO;
         hit.identifier = row.identifier;
         hit.accessibilityLabel = [NSString stringWithFormat:@"%@，%@，%@，%@", name, subtitle, summary,
                                   expanded ? @"收起详情" : @"展开详情"];
         BOOL pinned = [account[@"selected"] boolValue];
-        CGFloat right = width - 4 - (pinned ? 50 : 0);
+        CGFloat actionX = pinned ? 71 : 15;
         for (NSDictionary *entry in account[@"actions"]) {
             NSString *action = entry[@"action"];
             BOOL pin = [action hasPrefix:@"select:"];
             if (!pin && ![action hasPrefix:@"activate:"]) continue;
             CGFloat controlWidth = pin ? 38 : 64;
-            right -= controlWidth;
             NSString *title = pin ? @"置顶" : @"切换登录";
-            NSButton *control = button(row, title, NSMakeRect(right, 25, controlWidth, 24),
+            NSButton *control = button(row, title, NSMakeRect(actionX, 52, controlWidth, 24),
                                        self, @selector(performAccountAction:));
             control.bordered = NO;
             control.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
@@ -487,10 +528,10 @@ static NSArray *quota_windows(NSDictionary *account) {
             control.identifier = action;
             control.accessibilityLabel = [NSString stringWithFormat:@"%@ %@", title, name];
             control.toolTip = pin ? @"移到首行并在菜单栏显示此账号的额度" : control.accessibilityLabel;
-            right -= 3;
+            actionX += controlWidth + 5;
         }
         if (pinned) {
-            QuotaPanelView *badge = panel_view(NSMakeRect(width - 51, 29, 47, 17));
+            QuotaPanelView *badge = panel_view(NSMakeRect(20, 55, 47, 17));
             badge.fill = [NSColor.controlAccentColor colorWithAlphaComponent:0.15];
             badge.cornerRadius = 8;
             [row addSubview:badge positioned:NSWindowBelow relativeTo:hit];

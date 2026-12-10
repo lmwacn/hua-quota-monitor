@@ -80,3 +80,18 @@ func TestPanelAccountWarningsAndCards(t *testing.T) {
 		t.Fatal(row)
 	}
 }
+
+func TestRemainingQuotaColorThresholds(t *testing.T) {
+	for _, tc := range []struct {
+		remaining float64
+		level     string
+	}{
+		{0, "low"}, {10, "low"}, {11, "caution"}, {25, "caution"}, {26, ""}, {100, ""},
+	} {
+		used := 100 - tc.remaining
+		window := panelWindowFor(quotaWindow{Used: &used})
+		if window.Level != tc.level || window.Fraction == nil || *window.Fraction != tc.remaining/100 {
+			t.Errorf("剩余 %.0f%% 的状态有误：%+v", tc.remaining, window)
+		}
+	}
+}
