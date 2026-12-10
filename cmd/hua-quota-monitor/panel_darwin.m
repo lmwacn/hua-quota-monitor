@@ -104,7 +104,7 @@ static NSColor *window_color(NSDictionary *window) {
         CGContextSetLineCap(ctx, kCGLineCapRound);
         CGContextReplacePathWithStrokedPath(ctx);
         CGContextClip(ctx);
-        NSColor *end = [color blendedColorWithFraction:0.35 ofColor:NSColor.systemYellowColor] ?: color;
+        NSColor *end = [color blendedColorWithFraction:0.63 ofColor:NSColor.systemYellowColor] ?: color;
         NSGradient *gradient = [[[NSGradient alloc] initWithStartingColor:color endingColor:end] autorelease];
         [gradient drawInRect:self.bounds angle:0];
         CGContextRestoreGState(ctx);
@@ -159,7 +159,7 @@ static void quota_meter(NSView *row, NSDictionary *window, CGFloat x, CGFloat wi
     }
 }
 
-static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, NSString *emptyCaption) {
+static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, BOOL wide, NSString *emptyCaption) {
     NSString *period = window[@"label"];
     if ([period isEqualToString:@"周额度"]) period = @"本周";
     if ([period isEqualToString:@"月额度"]) period = @"本月";
@@ -169,17 +169,17 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     row.cornerRadius = 8;
     [parent addSubview:row];
     CGFloat width = NSWidth(frame);
-    QuotaGauge *ring = [[[QuotaGauge alloc] initWithFrame:NSMakeRect((width - 76) / 2, 21, 76, 43)] autorelease];
+    QuotaGauge *ring = [[[QuotaGauge alloc] initWithFrame:NSMakeRect(wide ? width - 122 : (width - 80) / 2, wide ? 8 : 20, 80, 45)] autorelease];
     ring.windowData = window;
     ring.accessibilityElement = NO;
     [row addSubview:ring];
-    label(row, caption, NSMakeRect(3, 4, width - 6, 17),
-          [NSFont systemFontOfSize:10 weight:NSFontWeightMedium], NSColor.secondaryLabelColor).alignment = NSTextAlignmentCenter;
+    label(row, caption, NSMakeRect(10, wide ? 10 : 5, wide ? width - 140 : width - 20, 18),
+          [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold], NSColor.labelColor);
     NSString *summary = window ? [NSString stringWithFormat:@"%@ %@", caption, window[@"remaining"]] : caption;
     if ([window[@"reset"] length]) {
         NSString *reset = [window[@"reset"] stringByAppendingString:@" 重置"];
-        label(row, reset, NSMakeRect(2, 66, width - 4, 16),
-              [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular], NSColor.secondaryLabelColor).alignment = NSTextAlignmentCenter;
+        label(row, reset, NSMakeRect(wide ? 10 : 2, wide ? 33 : 66, wide ? width - 140 : width - 4, 16),
+              [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular], NSColor.secondaryLabelColor).alignment = wide ? NSTextAlignmentLeft : NSTextAlignmentCenter;
         summary = [NSString stringWithFormat:@"%@，%@", summary, reset];
     }
     return summary;
@@ -513,8 +513,9 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     for (NSDictionary *account in self.accounts) {
         BOOL dual = account[@"weekly"] && account[@"five_hour"];
         BOOL hasStatus = [account[@"cached"] boolValue] || [account[@"auth_required"] boolValue];
-        CGFloat tileY = dual ? (hasStatus ? 57 : 38) : 6;
-        CGFloat baseHeight = tileY + TileHeight + 6;
+        CGFloat tileY = hasStatus ? 54 : 35;
+        CGFloat tileHeight = dual ? TileHeight : 61;
+        CGFloat baseHeight = tileY + tileHeight + 6;
         QuotaAccountRow *row = [[[QuotaAccountRow alloc] initWithFrame:NSMakeRect(0, y, width, baseHeight)] autorelease];
         row.collapsedHeight = baseHeight;
         row.identifier = account[@"name"];
@@ -528,42 +529,44 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         NSString *name = account[@"label"];
         NSMutableArray *meta = [NSMutableArray array];
         BOOL active = [account[@"active"] boolValue];
-        NSString *displayName = active ? [@"✓ " stringByAppendingString:name] : name;
+
         if ([account[@"cached"] boolValue]) [meta addObject:@"缓存"];
         if ([account[@"auth_required"] boolValue]) [meta addObject:@"需重新授权"];
         BOOL pinned = [account[@"selected"] boolValue];
         NSString *plan = account[@"plan"];
-        CGFloat top = dual ? 9 : (active && !meta.count ? 35 : 17);
-        CGFloat left = 16;
-        CGFloat tileWidth = dual ? (width - 18) / 2 : 134;
-        CGFloat right = dual ? width - 84 : width - tileWidth - 9;
+        CGFloat top = 8;
+        CGFloat left = active ? 34 : 14;
+        CGFloat tileWidth = dual ? (width - 18) / 2 : width - 12;
+        CGFloat right = active ? width - 12 : width - 85;
         CGFloat headingWidth = right - left - 21;
         NSFont *planFont = [NSFont systemFontOfSize:10 weight:NSFontWeightMedium];
         CGFloat planWidth = plan.length ? MIN(76, ceil([plan sizeWithAttributes:@{NSFontAttributeName:planFont}].width) + 14) : 0;
         NSFont *nameFont = [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
-        CGFloat naturalWidth = ceil([displayName sizeWithAttributes:@{NSFontAttributeName:nameFont}].width) + 5;
-        BOOL wrapPlan = !dual && plan.length && naturalWidth + planWidth + 4 > headingWidth;
-        if (wrapPlan) top = 6;
-        label(row, expanded ? @"⌄" : @"›", NSMakeRect(1, top, 12, 20),
-              [NSFont systemFontOfSize:12], NSColor.tertiaryLabelColor);
-        CGFloat nameWidth = MIN(headingWidth - (wrapPlan ? 0 : planWidth + 4), naturalWidth);
-        NSTextField *heading = label(row, displayName, NSMakeRect(left, top, nameWidth, 22), nameFont,
-                                     active ? NSColor.systemBlueColor : NSColor.labelColor);
+        CGFloat naturalWidth = ceil([name sizeWithAttributes:@{NSFontAttributeName:nameFont}].width) + 5;
+        if (active) {
+            NSImageView *check = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"checkmark.circle.fill" accessibilityDescription:@"当前登录"]];
+            check.frame = NSMakeRect(12, top + 1, 18, 18);
+            check.contentTintColor = NSColor.systemBlueColor;
+            [row addSubview:check];
+        }
+        CGFloat nameWidth = MIN(headingWidth - planWidth - 4, naturalWidth);
+        NSTextField *heading = label(row, name, NSMakeRect(left, top, nameWidth, 21), nameFont,
+                                      active ? NSColor.systemBlueColor : NSColor.labelColor);
         if (active) heading.toolTip = [name stringByAppendingString:@" · 当前登录"];
         CGFloat nextX = left + nameWidth + 3;
         if (plan.length) {
-            QuotaPanelView *badge = panel_view(NSMakeRect(wrapPlan ? left : nextX, wrapPlan ? top + 24 : top + 2, planWidth, 17));
+            QuotaPanelView *badge = panel_view(NSMakeRect(nextX, top + 2, planWidth, 17));
             badge.cornerRadius = 4;
-            badge.fill = [NSColor.labelColor colorWithAlphaComponent:0.07];
+            NSColor *tint = active ? NSColor.systemBlueColor : ([plan isEqualToString:@"PLUS"] ? NSColor.systemGreenColor : NSColor.secondaryLabelColor);
+            badge.fill = [tint colorWithAlphaComponent:0.12];
             [row addSubview:badge];
-            label(badge, plan, badge.bounds, planFont, NSColor.secondaryLabelColor).alignment = NSTextAlignmentCenter;
-            if (!wrapPlan) nextX += planWidth + 2;
+            label(badge, plan, badge.bounds, planFont, tint).alignment = NSTextAlignmentCenter;
+            nextX += planWidth + 2;
         }
-        CGFloat actionY = wrapPlan ? 50 : 41;
         NSString *emptyCaption = [account[@"unavailable"] boolValue] ? @"额度暂不可用" : @"暂无额度";
-        NSString *summary = quota_tile(row, account[@"summary"], NSMakeRect(width - tileWidth - 6, tileY, tileWidth, TileHeight), emptyCaption);
+        NSString *summary = quota_tile(row, account[@"summary"], NSMakeRect(width - tileWidth - 6, tileY, tileWidth, tileHeight), !dual, emptyCaption);
         if (dual) {
-            NSString *shortWindow = quota_tile(row, account[@"five_hour"], NSMakeRect(6, tileY, tileWidth, TileHeight), emptyCaption);
+            NSString *shortWindow = quota_tile(row, account[@"five_hour"], NSMakeRect(6, tileY, tileWidth, tileHeight), NO, emptyCaption);
             summary = [NSString stringWithFormat:@"%@，%@", summary, shortWindow];
         }
         NSString *subtitle = [meta componentsJoinedByString:@" · "];
@@ -573,7 +576,6 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         hit.accessibilityLabel = [NSString stringWithFormat:@"%@，%@，%@，%@，%@", name, plan ?: @"", subtitle, summary,
                                   expanded ? @"收起详情" : @"展开详情"];
         if (active) hit.accessibilityLabel = [hit.accessibilityLabel stringByAppendingString:@"，当前登录"];
-        CGFloat statusLeft = left;
         for (NSDictionary *entry in account[@"actions"]) {
             NSString *action = entry[@"action"];
             BOOL pin = [action hasPrefix:@"select:"];
@@ -588,9 +590,13 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
                 control.contentTintColor = NSColor.secondaryLabelColor;
                 [row addSubview:control];
             } else {
-                control = button(row, title, NSMakeRect(dual ? width - 74 : left - 3, dual ? 7 : actionY, 68, 24),
+                control = button(row, [title stringByAppendingString:@" ›"], NSMakeRect(width - 77, 6, 70, 23),
                                  self, @selector(performAccountAction:));
-                if (!dual) statusLeft += 68;
+                control.bordered = NO;
+                control.wantsLayer = YES;
+                control.layer.cornerRadius = 5;
+                control.layer.borderWidth = 0.7;
+                control.layer.borderColor = NSColor.separatorColor.CGColor;
                 control.controlSize = NSControlSizeSmall;
                 control.font = [NSFont systemFontOfSize:10 weight:NSFontWeightMedium];
             }
@@ -599,7 +605,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             control.toolTip = pin ? @"移到首行并在菜单栏显示此账号的额度" : control.accessibilityLabel;
         }
         if (subtitle.length) {
-            NSTextField *status = label(row, subtitle, NSMakeRect(dual ? left : statusLeft, dual ? 32 : actionY + 3, right - statusLeft, 16),
+            NSTextField *status = label(row, subtitle, NSMakeRect(14, 33, width - 28, 16),
                   [NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
             if (status.cell.cellSize.width <= NSWidth(status.frame)) status.toolTip = nil;
         }
@@ -650,8 +656,10 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     else if (self.accounts.count && ![panel[@"active"] length]) status = [status stringByAppendingString:@" · 当前登录未匹配"];
     label(content, status, NSMakeRect(PanelInset + 87, footerY + 9, width - 90, 16),
           [NSFont systemFontOfSize:10], NSColor.secondaryLabelColor).alignment = NSTextAlignmentRight;
-    button(content, @"＋ 添加账号", NSMakeRect(PanelInset, footerY + 5, 82, 24),
+    NSButton *add = button(content, @"＋ 添加账号", NSMakeRect(PanelInset, footerY + 5, 82, 24),
            self, @selector(addAccount:));
+    add.bordered = NO;
+    add.contentTintColor = NSColor.systemGreenColor;
     return content;
 }
 
