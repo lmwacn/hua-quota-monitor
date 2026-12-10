@@ -437,26 +437,35 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 - (void)positionSwitchPopover {
     if (!_switchTarget) return;
     NSView *anchor = _popover.contentViewController.view.window.contentView;
+    NSString *action = [@"activate:" stringByAppendingString:_switchTarget];
+    NSButton *trigger = nil;
     for (NSView *row in _scroll.documentView.subviews) {
         if (![row.identifier isEqualToString:_switchTarget]) continue;
-        NSRect visible = NSIntersectionRect(row.frame, _scroll.documentVisibleRect);
-        if (!anchor || NSIsEmptyRect(visible)) break;
-        NSRect rect = [_scroll.documentView convertRect:visible toView:anchor];
-        rect.origin.x = NSMinX(anchor.bounds);
-        rect.size.width = NSWidth(anchor.bounds);
-        if (_switchPopover.shown) {
-            _switchPopover.positioningRect = rect;
-        } else {
-            NSRect screen = anchor.window.screen.visibleFrame;
-            NSRect parent = anchor.window.frame;
-            CGFloat right = NSMaxX(screen) - NSMaxX(parent);
-            CGFloat left = NSMinX(parent) - NSMinX(screen);
-            NSRectEdge edge = right < _switchPopover.contentSize.width + 30 && left > right ? NSRectEdgeMinX : NSRectEdgeMaxX;
-            [_switchPopover showRelativeToRect:rect ofView:anchor preferredEdge:edge];
+        for (NSView *view in row.subviews) {
+            if ([view isKindOfClass:NSButton.class] && [view.identifier isEqualToString:action]) {
+                trigger = (NSButton *)view;
+                break;
+            }
         }
+        break;
+    }
+    if (!anchor || !trigger.window || NSIsEmptyRect(trigger.visibleRect)) {
+        [self cancelSwitch:nil];
         return;
     }
-    [self cancelSwitch:nil];
+    // 刷新会重建按钮；用稳定的窗口视图承载锚点，每次重新换算按钮坐标。
+    NSRect rect = [trigger convertRect:trigger.visibleRect toView:anchor];
+    if (_switchPopover.shown) {
+        _switchPopover.positioningRect = rect;
+        return;
+    }
+    NSRect buttonOnScreen = [anchor.window convertRectToScreen:[anchor convertRect:rect toView:nil]];
+    NSRect screen = anchor.window.screen.visibleFrame;
+    CGFloat right = NSMaxX(screen) - NSMaxX(buttonOnScreen);
+    CGFloat left = NSMinX(buttonOnScreen) - NSMinX(screen);
+    CGFloat requiredWidth = _switchPopover.contentSize.width + 14;
+    NSRectEdge edge = right < requiredWidth && left > right ? NSRectEdgeMinX : NSRectEdgeMaxX;
+    [_switchPopover showRelativeToRect:rect ofView:anchor preferredEdge:edge];
 }
 
 - (void)switchListScrolled:(NSNotification *)note {
