@@ -54,7 +54,7 @@ func panelWindowFor(window quotaWindow) panelWindow {
 		}
 	}
 	if window.Reset != nil && *window.Reset > 0 {
-		cell.Reset = time.Unix(int64(*window.Reset), 0).Local().Format("01-02 15:04") + " 重置"
+		cell.Reset = time.Unix(int64(*window.Reset), 0).Local().Format("01-02 15:04")
 	}
 	return cell
 }
@@ -95,7 +95,7 @@ func panelAccountFor(item profile, result quotaResult, selected string) panelAcc
 	for _, window := range account.Other {
 		value := window.Label + "：" + window.Remaining
 		if window.Reset != "" {
-			value += " · " + window.Reset
+			value += " · " + window.Reset + " 重置"
 		}
 		account.Detail = append(account.Detail, value)
 	}

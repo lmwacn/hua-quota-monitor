@@ -26,7 +26,7 @@ func TestPanelSeparatesQuotaWindowsAndMarksMissingData(t *testing.T) {
 	if !row.Active || !row.Selected || !row.Cached || row.Plan != "PLUS" {
 		t.Fatalf("账号标记不符：%+v", row)
 	}
-	if row.FiveHour == nil || row.FiveHour.Remaining != "暂无" || row.FiveHour.Reset != "01-07 18:49 重置" {
+	if row.FiveHour == nil || row.FiveHour.Remaining != "暂无" || row.FiveHour.Reset != "01-07 18:49" {
 		t.Fatalf("五小时额度的空值和重置时间有误：%+v", row.FiveHour)
 	}
 	if row.Weekly == nil || row.Weekly.Remaining != "11%" || row.Weekly.Level != "caution" {
