@@ -48,19 +48,19 @@ func TestPanelLabelsLoginSeparatelyFromTopBarAccount(t *testing.T) {
 	}}}
 	controller := menuController{
 		profiles: []profile{
-			{Name: "second", Label: "同名", Selected: true},
 			{Name: "first", Label: "同名", Active: true},
+			{Name: "second", Label: "同名", Selected: true},
 		},
 		results: map[string]quotaResult{
 			"second": {Usage: usage, Windows: quotaWindows(usage)},
 		},
 	}
 	panel := controller.panelModelLocked("second", nil, nil)
-	if panel.Active != "同名" || len(panel.Accounts) != 2 || !panel.Accounts[0].Active ||
-		panel.Accounts[0].Selected || !panel.Accounts[1].Selected {
+	if panel.Active != "同名" || len(panel.Accounts) != 2 || !panel.Accounts[1].Active ||
+		panel.Accounts[1].Selected || !panel.Accounts[0].Selected {
 		t.Fatalf("同名账号使登录身份与展示设置混淆：%+v", panel)
 	}
-	monthly := panel.Accounts[1]
+	monthly := panel.Accounts[0]
 	if monthly.FiveHour != nil || monthly.Weekly != nil || len(monthly.Other) != 1 ||
 		monthly.Other[0].Label != "月额度" || monthly.Other[0].Remaining != "79%" {
 		t.Fatalf("只有月额度时错误展示了周或五小时额度：%+v", monthly)

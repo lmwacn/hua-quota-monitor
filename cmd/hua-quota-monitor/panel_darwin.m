@@ -5,7 +5,7 @@ static const CGFloat PanelWidth = 342;
 static const CGFloat PanelInset = 11;
 static const CGFloat AccountsTop = 40;
 static const CGFloat AccountsHeightLimit = 356;
-static const CGFloat RowHeight = 48;
+static const CGFloat RowHeight = 54;
 
 
 @interface QuotaPanelView : NSView
@@ -80,9 +80,9 @@ static void quota_meter(NSView *row, NSDictionary *window, CGFloat x, CGFloat wi
     if ([name isEqualToString:@"周额度"]) name = @"本周";
     if ([name isEqualToString:@"月额度"]) name = @"本月";
     if (showTitle) {
-        label(row, name, NSMakeRect(x, 8, width - 29, 15),
+        label(row, name, NSMakeRect(x, 8, width - 48, 15),
               [NSFont systemFontOfSize:9 weight:NSFontWeightMedium], NSColor.secondaryLabelColor).toolTip = window[@"label"];
-        NSTextField *remaining = label(row, value, NSMakeRect(x + width - 34, 6, 34, 18),
+        NSTextField *remaining = label(row, value, NSMakeRect(x + width - 46, 6, 46, 18),
                                       [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightSemibold],
                                       NSColor.labelColor);
         remaining.alignment = NSTextAlignmentRight;
@@ -161,6 +161,11 @@ static NSArray *quota_windows(NSDictionary *account) {
 
 - (void)updateModel:(NSDictionary *)model {
     if (_model != model) {
+        NSString *oldTop = [self.accounts firstObject][@"name"];
+        NSString *newTop = [model[@"panel"][@"accounts"] firstObject][@"name"];
+        if (_scroll && newTop && ![oldTop isEqualToString:newTop]) {
+            [_scroll.contentView scrollToPoint:NSZeroPoint];
+        }
         [_model release];
         _model = [model retain];
     }
@@ -347,19 +352,22 @@ static NSArray *quota_windows(NSDictionary *account) {
 
 - (void)performAccountAction:(NSButton *)sender {
     NSString *action = [[sender.identifier copy] autorelease];
-    [_popover close];
+    if (![action hasPrefix:@"select:"]) [_popover close];
     quotaMenuAction((char *)action.UTF8String);
 }
 
 - (void)more:(NSButton *)sender {
     NSDictionary *account = self.expandedAccount;
-    NSMutableArray *entries = [NSMutableArray arrayWithArray:account[@"detail"] ?: @[]];
-    [entries addObject:@{@"separator":@YES}];
+    NSMutableArray *entries = [NSMutableArray array];
     for (NSDictionary *entry in account[@"actions"]) {
         NSString *action = entry[@"action"];
-        if (!action || [action hasPrefix:@"activate:"]) continue;
+        if (!action || [action hasPrefix:@"select:"] || [action hasPrefix:@"activate:"]) continue;
         if ([account[@"auth_required"] boolValue] && [action hasPrefix:@"reauthorize:"]) continue;
         [entries addObject:entry];
+    }
+    if ([account[@"detail"] count]) {
+        if (entries.count) [entries addObject:@{@"separator":@YES}];
+        [entries addObjectsFromArray:account[@"detail"]];
     }
     [self showMenu:entries from:sender];
 }
@@ -405,21 +413,17 @@ static NSArray *quota_windows(NSDictionary *account) {
         [row addSubview:meters];
         y += windows.count == 1 ? 28 : 48;
     }
-    CGFloat x = 14;
-    for (NSDictionary *entry in account[@"actions"]) {
-        NSString *action = entry[@"action"];
-        NSString *title;
-        if ([action hasPrefix:@"activate:"]) title = @"切换到此账号";
-        else if ([action hasPrefix:@"reauthorize:"] && [account[@"auth_required"] boolValue]) title = @"重新授权…";
-        else continue;
-        NSButton *control = button(row, title, NSMakeRect(x, y, 94, 24), self, @selector(performAccountAction:));
-        control.identifier = action;
-        control.controlSize = NSControlSizeSmall;
-        x += 98;
-    }
-    NSString *cards = account[@"card_hint"];
-    if (cards.length && x == 14) {
-        label(row, cards, NSMakeRect(x, y + 5, width - 65, 16),
+    if ([account[@"auth_required"] boolValue]) {
+        for (NSDictionary *entry in account[@"actions"]) {
+            if (![entry[@"action"] hasPrefix:@"reauthorize:"]) continue;
+            NSButton *control = button(row, @"重新授权…", NSMakeRect(14, y, 94, 24),
+                                       self, @selector(performAccountAction:));
+            control.identifier = entry[@"action"];
+            control.controlSize = NSControlSizeSmall;
+            break;
+        }
+    } else if ([account[@"card_hint"] length]) {
+        label(row, account[@"card_hint"], NSMakeRect(14, y + 5, width - 65, 16),
               [NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
     }
     NSButton *more = button(row, @"•••", NSMakeRect(width - 44, y, 32, 24), self, @selector(more:));
@@ -443,7 +447,6 @@ static NSArray *quota_windows(NSDictionary *account) {
         NSMutableArray *meta = [NSMutableArray array];
         if ([account[@"plan"] length]) [meta addObject:account[@"plan"]];
         if ([account[@"active"] boolValue]) [meta addObject:@"当前登录"];
-        if ([account[@"selected"] boolValue] && ![account[@"active"] boolValue]) [meta addObject:@"顶栏"];
         if ([account[@"cached"] boolValue]) [meta addObject:@"缓存"];
         if ([account[@"auth_required"] boolValue]) [meta addObject:@"需重新授权"];
         NSString *subtitle = [meta componentsJoinedByString:@" · "];
@@ -451,7 +454,7 @@ static NSArray *quota_windows(NSDictionary *account) {
               [NSFont systemFontOfSize:14], NSColor.secondaryLabelColor);
         label(row, name, NSMakeRect(21, subtitle.length ? 5 : 14, width - 145, 20),
               [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold], NSColor.labelColor);
-        label(row, subtitle, NSMakeRect(21, 26, width - 29, 16),
+        label(row, subtitle, NSMakeRect(21, 30, width - 135, 16),
               [NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
         NSDictionary *window = account[@"weekly"] ?: account[@"five_hour"] ?: [account[@"other"] firstObject];
         NSString *period = window[@"label"];
@@ -467,6 +470,35 @@ static NSArray *quota_windows(NSDictionary *account) {
         hit.identifier = row.identifier;
         hit.accessibilityLabel = [NSString stringWithFormat:@"%@，%@，%@，%@", name, subtitle, summary,
                                   expanded ? @"收起详情" : @"展开详情"];
+        BOOL pinned = [account[@"selected"] boolValue];
+        CGFloat right = width - 4 - (pinned ? 50 : 0);
+        for (NSDictionary *entry in account[@"actions"]) {
+            NSString *action = entry[@"action"];
+            BOOL pin = [action hasPrefix:@"select:"];
+            if (!pin && ![action hasPrefix:@"activate:"]) continue;
+            CGFloat controlWidth = pin ? 38 : 64;
+            right -= controlWidth;
+            NSString *title = pin ? @"置顶" : @"切换登录";
+            NSButton *control = button(row, title, NSMakeRect(right, 25, controlWidth, 24),
+                                       self, @selector(performAccountAction:));
+            control.bordered = NO;
+            control.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+            control.contentTintColor = NSColor.linkColor;
+            control.identifier = action;
+            control.accessibilityLabel = [NSString stringWithFormat:@"%@ %@", title, name];
+            control.toolTip = pin ? @"移到首行并在菜单栏显示此账号的额度" : control.accessibilityLabel;
+            right -= 3;
+        }
+        if (pinned) {
+            QuotaPanelView *badge = panel_view(NSMakeRect(width - 51, 29, 47, 17));
+            badge.fill = [NSColor.controlAccentColor colorWithAlphaComponent:0.15];
+            badge.cornerRadius = 8;
+            [row addSubview:badge positioned:NSWindowBelow relativeTo:hit];
+            NSTextField *tag = label(badge, @"已置顶", NSMakeRect(0, 1, 47, 15),
+                [NSFont systemFontOfSize:10 weight:NSFontWeightSemibold], NSColor.labelColor);
+            tag.alignment = NSTextAlignmentCenter;
+            hit.accessibilityLabel = [hit.accessibilityLabel stringByAppendingString:@"，已置顶"];
+        }
         row.wantsLayer = YES;
         row.layer.masksToBounds = YES;
         if (expanded) {

@@ -117,6 +117,9 @@ func (c *menuController) panelModelLocked(selected string, additions, settings [
 		panel.Updated = newest.Local().Format("15:04")
 	}
 	sort.SliceStable(panel.Accounts, func(i, j int) bool {
+		if panel.Accounts[i].Selected != panel.Accounts[j].Selected {
+			return panel.Accounts[i].Selected
+		}
 		return panel.Accounts[i].Active && !panel.Accounts[j].Active
 	})
 	return panel

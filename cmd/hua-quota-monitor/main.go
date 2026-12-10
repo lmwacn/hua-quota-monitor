@@ -685,7 +685,17 @@ func quotaMenuAction(value *C.char) {
 			c.addFromFile(path)
 		}
 	case "select":
-		c.change(func() error { return c.store.change(name, "select", "", nil) })
+		c.change(func() error {
+			if err := c.store.change(name, "select", "", nil); err != nil {
+				return err
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			for index := range c.profiles {
+				c.profiles[index].Selected = c.profiles[index].Name == name
+			}
+			return nil
+		})
 	case "rename":
 		if label := ask("账号显示名称", item.Label); label != "" {
 			c.change(func() error { return c.store.change(name, "rename", label, nil) })
