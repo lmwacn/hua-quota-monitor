@@ -239,10 +239,29 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     if (_popover.shown && !_trackingMenu) [self rebuild];
 }
 
-- (void)showMenu:(NSArray *)entries from:(NSView *)sender {
+- (void)showMenu:(NSArray *)entries from:(NSView *)sender belowButton:(BOOL)below {
     NSMenu *menu = quota_menu_for_entries(entries);
+    NSPoint location = NSZeroPoint;
+    if (below) {
+        NSWindow *window = sender.window;
+        NSRect button = [window convertRectToScreen:[sender convertRect:sender.bounds toView:nil]];
+        NSRect visible = window.screen.visibleFrame;
+        CGFloat gap = 8;
+        CGFloat height = menu.size.height;
+        NSPoint top = NSMakePoint(NSMinX(button), NSMinY(button) - gap);
+        if (top.y - height < NSMinY(visible)) {
+            if (NSMaxY(button) + gap + height <= NSMaxY(visible)) {
+                top.y = NSMaxY(button) + gap + height;
+            } else {
+                top.x = NSMaxX(button) + gap + menu.size.width <= NSMaxX(visible)
+                    ? NSMaxX(button) + gap : NSMinX(button) - gap - menu.size.width;
+                top.y = NSMaxY(visible);
+            }
+        }
+        location = [sender convertPoint:[window convertPointFromScreen:top] fromView:nil];
+    }
     _trackingMenu = YES;
-    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, 0) inView:sender];
+    [menu popUpMenuPositioningItem:nil atLocation:location inView:sender];
     _trackingMenu = NO;
     if (_popover.shown && !_trackingMenu) [self rebuild];
 }
@@ -295,7 +314,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 - (void)toggle:(NSStatusBarButton *)sender {
     if (NSApp.currentEvent.type == NSEventTypeRightMouseUp) {
         [_popover close];
-        [self showMenu:_model[@"items"] from:sender];
+        [self showMenu:_model[@"items"] from:sender belowButton:NO];
         return;
     }
     if (_popover.shown) {
@@ -323,11 +342,11 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 }
 
 - (void)manage:(NSButton *)sender {
-    [self showMenu:_model[@"panel"][@"settings"] from:sender];
+    [self showMenu:_model[@"panel"][@"settings"] from:sender belowButton:NO];
 }
 
 - (void)addAccount:(NSButton *)sender {
-    [self showMenu:_model[@"panel"][@"additions"] from:sender];
+    [self showMenu:_model[@"panel"][@"additions"] from:sender belowButton:YES];
 }
 
 - (void)positionSwitchPopover {
@@ -441,7 +460,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         if (entries.count) [entries addObject:@{@"separator":@YES}];
         [entries addObjectsFromArray:account[@"detail"]];
     }
-    [self showMenu:entries from:sender];
+    [self showMenu:entries from:sender belowButton:YES];
 }
 
 - (void)rebuild {
