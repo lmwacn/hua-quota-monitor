@@ -39,6 +39,23 @@
 
 Windows 用户请按下方 [Windows 托盘与悬浮条](#windows-托盘与悬浮条) 安装；以下菜单栏步骤适用于 macOS。
 
+### Go 版 macOS 菜单栏
+
+安装 Go 1.23 或更新版本和 Xcode Command Line Tools 后，在项目目录构建并启动：
+
+```bash
+MACOSX_DEPLOYMENT_TARGET=12.0 CGO_ENABLED=1 \
+  CGO_CFLAGS="-O2 -g -mmacosx-version-min=12.0" \
+  go build -o /tmp/hua-quota-menubar ./cmd/hua-quota-monitor
+/tmp/hua-quota-menubar
+```
+
+Go 版提供原生菜单栏、账号导入和网页授权、重新授权、窗口内切换登录账号，以及额度、点数和重置卡查询。它使用现有的 `~/.hua-quota` 账号存储和 SQLite 额度历史。可通过 `--account-store`、`--auth-file` 或 `--interval 2m` 调整设置。
+
+本地项目同步、Windows 托盘、Web 趋势面板和原有命令行功能继续使用下文的 Python 入口。如果已经运行 Python 菜单栏，可以先从它的菜单退出，再启动 Go 版。
+
+### Python 版
+
 ```bash
 git clone https://github.com/lmwacn/hua-quota-monitor.git
 cd hua-quota-monitor
@@ -212,6 +229,12 @@ python main.py chatgpt \
 ```bash
 python -m py_compile main.py src/*.py tests/*.py
 python -m unittest discover -s tests -v
+```
+
+在 macOS 验证 Go 菜单栏：
+
+```bash
+CGO_ENABLED=1 go test ./...
 ```
 
 核心模块：

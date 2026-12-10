@@ -5,15 +5,20 @@
 ## 开始开发
 
 1. Fork 仓库并从 `main` 创建分支。
-2. 使用 Python 3.10 或更高版本创建虚拟环境。
-3. macOS 菜单栏开发需要安装 `pyobjc-framework-Cocoa`。
-4. 修改后运行完整测试。
+2. 开发 Go 版 macOS 菜单栏需要 Go 1.23 或更新版本，以及 Xcode Command Line Tools。
+3. 开发 Python 入口时，使用 Python 3.10 或更高版本。Python 菜单栏需要 `pyobjc-framework-Cocoa`。
+4. 修改后运行受影响入口的完整测试。
 
 ```bash
 uv venv .venv
 uv pip install --python .venv/bin/python pyobjc-framework-Cocoa
 python -m py_compile main.py src/*.py tests/*.py
 python -m unittest discover -s tests -v
+```
+
+```bash
+MACOSX_DEPLOYMENT_TARGET=12.0 CGO_ENABLED=1 go test ./...
+go vet ./...
 ```
 
 ## 提交 Pull Request
