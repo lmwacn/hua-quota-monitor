@@ -381,7 +381,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     QuotaPanelView *content = panel_view(NSMakeRect(0, 0, 212, 103));
     label(content, [NSString stringWithFormat:@"切换到「%@」？", name], NSMakeRect(10, 8, 192, 21),
           [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold], NSColor.labelColor);
-    NSTextField *message = [NSTextField wrappingLabelWithString:@"Codex 将重新连接，桌面窗口会保留。"];
+    NSTextField *message = [NSTextField wrappingLabelWithString:_model[@"panel"][@"switch_message"] ?: @"Codex 将重新连接，桌面窗口会保留。"];
     message.frame = NSMakeRect(12, 33, 188, 33);
     message.font = [NSFont systemFontOfSize:12];
     message.textColor = NSColor.secondaryLabelColor;

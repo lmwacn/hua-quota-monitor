@@ -222,3 +222,26 @@ printf '%s\n' '{"method":"account/login/completed","params":{"loginId":"test","s
 		t.Fatal("授权修改了原 Codex home")
 	}
 }
+
+func TestBootstrapRespectsDeletedLastAccount(t *testing.T) {
+	store := newTestStore(t)
+	if err := os.MkdirAll(filepath.Dir(store.canonical), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store.canonical, testAuth("test-id", "test-token"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.bootstrap(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.change("current", "delete", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.bootstrap(); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := store.profiles(false)
+	if err != nil || len(profiles) != 0 {
+		t.Fatalf("profiles = %v, err = %v", profiles, err)
+	}
+}

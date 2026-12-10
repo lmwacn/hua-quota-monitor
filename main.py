@@ -12,7 +12,6 @@ from src.account_store import AccountStore, AccountStoreError
 from src.chatgpt_probe import ChatGPTProbeConfig, probe_chatgpt_session
 from src.codex_usage import CodexUsageError, get_codex_reset_credits, get_codex_usage
 from src.dashboard_server import DEFAULT_DASHBOARD_PORT, run_dashboard
-from src.codex_widget import create_menubar_shortcut, run_menubar
 from src.openai_admin import AdminClient, OpenAIAdminError
 from src.render import print_codex_reset_credits, print_codex_usage, print_cost_summary, print_usage_summary
 from src.time_windows import resolve_window
@@ -176,47 +175,30 @@ def cmd_widget(args: argparse.Namespace) -> int:
     )
 
 
-def cmd_menubar(args: argparse.Namespace) -> int:
-    sync_local_projects = getattr(args, "sync_local_projects", False)
-    if args.install_shortcut:
-        shortcut = create_menubar_shortcut(
-            project_root=Path(__file__).resolve().parent,
-            interval=args.interval,
-            name=args.shortcut_name,
-            sync_local_projects=sync_local_projects,
-        )
-        print(f"桌面快捷按钮已创建：{shortcut}")
-        return 0
-    store = AccountStore(
-        root=Path(args.account_store).expanduser(),
-        canonical_auth_path=Path(args.auth_file).expanduser(),
+def cmd_sync_projects(args: argparse.Namespace) -> int:
+    if sys.platform != "darwin":
+        print("本地项目同步需要 macOS。", file=sys.stderr)
+        return 1
+    from threading import Event
+    from src.local_project_sync import LocalProjectSync
+
+    sync = LocalProjectSync(
+        state_path=Path(args.auth_file).expanduser().with_name(".codex-global-state.json"),
+        store_dir=Path(args.account_store).expanduser(),
     )
-    if (
-        not store.state_path.exists()
-        and not store.list_accounts()
-        and Path(args.auth_file).expanduser().is_file()
-    ):
+    if args.watch:
         try:
-            store.import_account(
-                "current",
-                args.auth_file,
-                display_name="当前账号",
-                make_current=True,
-            )
-            print("已将当前 Codex 账号纳入监控，名称：当前账号")
-        except AccountStoreError as exc:
-            print(f"无法初始化账号监控：{exc}", file=sys.stderr)
+            sync.watch(Event())
+        except KeyboardInterrupt:
+            pass
+    else:
+        try:
+            changed = sync.sync_after_exit()
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"本地项目同步失败：{exc}", file=sys.stderr)
             return 1
-    return run_menubar(
-        auth_file=Path(args.auth_file).expanduser(),
-        account_store=store,
-        base_url=args.base_url,
-        interval=args.interval,
-        width=args.width,
-        height=args.height,
-        alpha=args.alpha,
-        sync_local_projects=sync_local_projects,
-    )
+        print("已同步本地项目。" if changed else "没有需要更新的本地项目。")
+    return 0
 
 
 def cmd_account(args: argparse.Namespace) -> int:
@@ -375,29 +357,11 @@ def build_parser() -> argparse.ArgumentParser:
     windows = subparsers.add_parser("windows", help="查看内置时间窗口会解析成什么")
     windows.set_defaults(func=cmd_windows)
 
-    menubar = subparsers.add_parser("menubar", help="启动 macOS 顶栏额度显示")
-    menubar.add_argument(
-        "--auth-file",
-        default=DEFAULT_CODEX_AUTH_FILE,
-        help="ChatGPT/Codex 登录文件路径（默认读取 ~/.codex/auth.json）",
-    )
-    menubar.add_argument("--base-url", default="https://chatgpt.com")
-    menubar.add_argument(
-        "--account-store",
-        default="~/.hua-quota",
-        help="多账号凭据目录（默认 ~/.hua-quota）",
-    )
-    menubar.add_argument("--interval", type=int, default=60, help="自动刷新间隔（秒）")
-    menubar.add_argument("--width", type=int, default=320)
-    menubar.add_argument("--height", type=int, default=250)
-    menubar.add_argument("--alpha", type=float, default=0.94, help="详细面板透明度（0.2~1.0）")
-    menubar.add_argument("--install-shortcut", action="store_true", help="在桌面创建菜单栏启动按钮")
-    menubar.add_argument("--shortcut-name", default="打开Codex顶栏", help="快捷按钮文件名（不带后缀）")
-    menubar.add_argument(
-        "--sync-local-projects", action="store_true",
-        help="在桌面客户端退出后双向同步已登录账号的本地项目、排序、置顶和自定义分组",
-    )
-    menubar.set_defaults(func=cmd_menubar)
+    sync = subparsers.add_parser("sync-projects", help="同步 macOS 桌面客户端的本地项目")
+    sync.add_argument("--auth-file", default=DEFAULT_CODEX_AUTH_FILE)
+    sync.add_argument("--account-store", default="~/.hua-quota")
+    sync.add_argument("--watch", action="store_true", help="持续监听桌面客户端退出")
+    sync.set_defaults(func=cmd_sync_projects)
 
     account = subparsers.add_parser("account", help="管理顶栏监控的 Codex 账号")
     account.add_argument(

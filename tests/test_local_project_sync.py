@@ -162,10 +162,11 @@ class LocalProjectSyncTests(unittest.TestCase):
             path.write_bytes(original)
             sync = LocalProjectSync(state_path=path, store_dir=Path(folder))
             with patch("src.local_project_sync.desktop_running", return_value=True):
-                self.assertFalse(sync.sync())
+                with self.assertRaisesRegex(RuntimeError, "正常退出"):
+                    sync.sync_after_exit()
             self.assertEqual(path.read_bytes(), original)
             with patch("src.local_project_sync.desktop_running", return_value=False):
-                self.assertTrue(sync.sync())
-                self.assertFalse(sync.sync())
+                self.assertTrue(sync.sync_after_exit())
+                self.assertFalse(sync.sync_after_exit())
             self.assertEqual((sync.directory / "last-backup.json").read_bytes(), original)
             self.assertEqual(json.loads(path.read_bytes())["pinned-project-ids"], ["two"])

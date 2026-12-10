@@ -14,6 +14,7 @@ void show_authorization_url(const char *url);
 int show_balance(void);
 void save_balance(int show);
 char *desktop_apps(void);
+int quit_desktop_wait(int pid);
 void open_desktop(void);
 void quit_menu(void);
 

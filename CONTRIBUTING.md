@@ -6,13 +6,13 @@
 
 1. Fork 仓库并从 `main` 创建分支。
 2. 开发 Go 版 macOS 菜单栏需要 Go 1.23 或更新版本，以及 Xcode Command Line Tools。
-3. 开发 Python 入口时，使用 Python 3.10 或更高版本。Python 菜单栏需要 `pyobjc-framework-Cocoa`。
+3. 开发 Python 入口时，使用 Python 3.10 或更高版本。
 4. 修改后运行受影响入口的完整测试。
 
 ```bash
 uv venv .venv
-uv pip install --python .venv/bin/python pyobjc-framework-Cocoa
-python -m py_compile main.py src/*.py tests/*.py
+source .venv/bin/activate
+python -m py_compile main.py menu_services.py src/*.py tests/*.py
 python -m unittest discover -s tests -v
 ```
 

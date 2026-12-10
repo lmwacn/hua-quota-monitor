@@ -193,6 +193,17 @@ char *desktop_apps(void) {
     }
 }
 
+int quit_desktop_wait(int pid) {
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (!app) return 1;
+        if (![app.bundleIdentifier isEqualToString:DesktopBundle] || ![app terminate]) return 0;
+        for (int i = 0; i < 40 && !app.terminated; i++)
+            [NSThread sleepForTimeInterval:0.25];
+        return app.terminated;
+    }
+}
+
 void open_desktop(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         NSURL *url = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:DesktopBundle];

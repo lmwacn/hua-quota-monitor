@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from src.codex_widget import (
+from src.quota_format import (
     _account_title_suffix, _format_balance, _format_balance_usd,
     _format_credit_expiry, _format_credit_menu_title, _format_limit_item,
     _format_reset_item, _has_positive_balance,

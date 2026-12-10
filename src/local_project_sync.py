@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from contextlib import closing
 from pathlib import Path
@@ -266,19 +267,27 @@ class LocalProjectSync:
         self.state_path = state_path
         self.directory = store_dir / "local-project-sync"
 
-    def sync(self) -> bool:
+    def sync_after_exit(self) -> bool:
+        result = self._try_sync()
+        if result is None:
+            raise RuntimeError("桌面客户端正在运行或本地状态发生变化，请正常退出后重试。")
+        return result
+
+    def _try_sync(self) -> bool | None:
         import fcntl
 
-        if desktop_running() or not self.state_path.is_file():
+        if desktop_running():
+            return None
+        if not self.state_path.is_file():
             return False
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (self.directory / "sync.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if desktop_running():
-                return False
+                return None
             return self._sync_closed_desktop()
 
-    def _sync_closed_desktop(self) -> bool:
+    def _sync_closed_desktop(self) -> bool | None:
         baseline_path = self.directory / "layout.json"
         original = self.state_path.read_bytes()
         state = json.loads(original)
@@ -294,9 +303,9 @@ class LocalProjectSync:
             _atomic_write(self.directory / "last-backup.json", original)
             payload = json.dumps(state, ensure_ascii=False, separators=(",", ":")).encode()
             if not _atomic_write(self.state_path, payload, before=original):
-                return False
+                return None
         elif desktop_running() or self.state_path.read_bytes() != original:
-            return False
+            return None
         if new_baseline != previous:
             _atomic_write(baseline_path, json.dumps(new_baseline, ensure_ascii=False).encode())
         return changed
@@ -311,12 +320,12 @@ class LocalProjectSync:
                     stat = self.state_path.stat()
                     signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
                     if signature != last_signature and not stop.wait(2):
-                        self.sync()
-                        last_signature = signature
+                        if self._try_sync() is not None:
+                            last_signature = signature
             except (
                 OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error, subprocess.SubprocessError,
             ) as error:
-                print(f"本地项目同步失败（{type(error).__name__}）", flush=True)
+                print(f"本地项目同步失败（{type(error).__name__}）", file=sys.stderr, flush=True)
                 if stop.wait(30):
                     break
             stop.wait(1)

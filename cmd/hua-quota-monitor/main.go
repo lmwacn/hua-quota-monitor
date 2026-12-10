@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -45,8 +46,9 @@ type menuModel struct {
 }
 
 type menuController struct {
-	store accountStore
-	quota quotaClient
+	store    accountStore
+	quota    quotaClient
+	services menuServices
 
 	mu           sync.Mutex
 	profiles     []profile
@@ -89,6 +91,8 @@ func run() error {
 	root := flag.String("account-store", "~/.hua-quota", "多账号凭据和额度历史目录")
 	base := flag.String("base-url", "https://chatgpt.com", "额度接口地址")
 	interval := flag.Duration("interval", 60*time.Second, "主账号刷新间隔，如 60s")
+	project := flag.String("project-dir", sourceProject(), "趋势面板和项目同步服务所在的项目目录")
+	watch := flag.Bool("sync-local-projects", false, "退出桌面客户端后同步本地项目，切换账号时同步并重新打开")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		return errors.New("菜单栏不接受位置参数")
@@ -115,11 +119,23 @@ func run() error {
 		return err
 	}
 	controller = &menuController{
-		store: store, results: make(map[string]quotaResult), showBalance: C.show_balance() != 0,
+		services: menuServices{project: *project, auth: canonicalPath, store: storePath, base: *base, watch: *watch},
+		store:    store, results: make(map[string]quotaResult), showBalance: C.show_balance() != 0,
 		quota: quotaClient{base: strings.TrimRight(*base, "/"), cache: history, http: &http.Client{
 			Timeout:       20 * time.Second,
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 		}},
+	}
+	if *project != "" {
+		controller.services.project, err = expandPath(*project)
+		if err != nil {
+			return err
+		}
+	}
+	if *watch {
+		if _, err := controller.services.request("ready"); err != nil {
+			return err
+		}
 	}
 	bootstrapErr := store.bootstrap()
 	if bootstrapErr != nil {
@@ -438,8 +454,10 @@ func (c *menuController) renderLocked() {
 	accounts = append(accounts, divider())
 	accounts = append(accounts, management...)
 	model.Items = append(model.Items, divider(), menuEntry{Title: "账号监控", Children: accounts},
-		action("刷新所有账号", "refresh"), balance, divider(), action("退出", "quit"))
-	model.Panel = c.panelModelLocked(main, management, []menuEntry{balance, action("退出", "quit")})
+		action("刷新所有账号", "refresh"))
+	settings := []menuEntry{balance, action("打开额度趋势面板", "dashboard"), action("同步本地项目…", "sync"), divider(), action("退出", "quit")}
+	model.Items = append(model.Items, settings...)
+	model.Panel = c.panelModelLocked(main, management, settings)
 	encoded, err := json.Marshal(model)
 	if err == nil {
 		withCString(string(encoded), func(value *C.char) { C.update_menu(value) })
@@ -513,6 +531,26 @@ func (c *menuController) activate(name string) error {
 	var apps []desktopApp
 	if err := json.Unmarshal([]byte(takeCString(C.desktop_apps())), &apps); err != nil {
 		return errors.New("无法确认 ChatGPT 是否正在运行")
+	}
+	if c.services.watch {
+		if len(apps) > 1 {
+			return errors.New("请关闭多余的桌面实例后重试")
+		}
+		if _, err := c.services.request("ready"); err != nil {
+			return err
+		}
+		if len(apps) == 1 {
+			if C.quit_desktop_wait(C.int(apps[0].PID)) == 0 {
+				return errors.New("桌面客户端尚未退出，已取消切换")
+			}
+			defer C.open_desktop()
+		}
+		if _, err := c.services.request("sync"); err != nil {
+			return err
+		}
+		if len(apps) == 1 {
+			return c.store.change(name, "activate", "", nil)
+		}
 	}
 	switch len(apps) {
 	case 0:
@@ -663,6 +701,22 @@ func quotaMenuAction(value *C.char) {
 				C.quit_menu()
 			}()
 		}
+	case "dashboard", "sync":
+		go func() {
+			reply, err := c.services.request(operation)
+			if err == nil && operation == "dashboard" {
+				err = exec.Command("/usr/bin/open", reply.URL).Run()
+			}
+			if err != nil {
+				displayMessage("操作未完成", err.Error())
+			} else if operation == "sync" {
+				message := "没有需要更新的本地项目。"
+				if reply.Changed {
+					message = "已同步本地项目。"
+				}
+				displayMessage("本地项目同步", message)
+			}
+		}()
 	case "refresh":
 		c.refresh(true)
 	case "balance":
@@ -702,7 +756,7 @@ func quotaMenuAction(value *C.char) {
 			c.change(func() error { return c.store.change(name, "delete", "", nil) })
 		}
 	case "activate":
-		if !confirm("切换到「"+item.Label+"」？", "Codex 会短暂断开并重新连接，桌面窗口会保留。") {
+		if !confirm("切换到「"+item.Label+"」？", c.switchMessage()) {
 			return
 		}
 		fallthrough
@@ -734,4 +788,11 @@ func quotaMenuAction(value *C.char) {
 		}
 		c.mu.Unlock()
 	}
+}
+
+func (c *menuController) switchMessage() string {
+	if c.services.watch {
+		return "桌面客户端将正常退出，同步本地项目后重新打开。"
+	}
+	return "Codex 将重新连接，桌面窗口会保留。"
 }
