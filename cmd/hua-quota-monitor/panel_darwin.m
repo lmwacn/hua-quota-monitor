@@ -456,7 +456,7 @@ static NSArray *quota_windows(NSDictionary *account) {
               [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold], NSColor.labelColor);
         label(row, subtitle, NSMakeRect(21, 30, width - 135, 16),
               [NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
-        NSDictionary *window = account[@"weekly"] ?: account[@"five_hour"] ?: [account[@"other"] firstObject];
+        NSDictionary *window = account[@"summary"];
         NSString *period = window[@"label"];
         if ([period isEqualToString:@"周额度"]) period = @"本周";
         if ([period isEqualToString:@"月额度"]) period = @"本月";

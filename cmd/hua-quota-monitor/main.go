@@ -303,11 +303,8 @@ func windowText(window quotaWindow) string {
 
 func statusText(result quotaResult, showBalance bool) string {
 	title := "—"
-	if len(result.Windows) > 0 && result.Windows[0].Used != nil {
-		window := result.Windows[0]
-		if strings.HasPrefix(window.Key, "main:") {
-			title = fmt.Sprintf("%d%%", 100-int(math.Round(math.Max(0, math.Min(100, *window.Used)))))
-		}
+	if summary := summaryWindow(result.Windows); summary != nil && summary.Fraction != nil {
+		title = summary.Remaining
 	}
 	balance := numeric(mapAt(result.Usage, "credits")["balance"])
 	if showBalance && balance != nil && *balance > 0 {

@@ -27,6 +27,7 @@ type panelAccount struct {
 	Selected     bool          `json:"selected,omitempty"`
 	Cached       bool          `json:"cached,omitempty"`
 	Unavailable  bool          `json:"unavailable,omitempty"`
+	Summary      *panelWindow  `json:"summary,omitempty"`
 	FiveHour     *panelWindow  `json:"five_hour,omitempty"`
 	Weekly       *panelWindow  `json:"weekly,omitempty"`
 	Other        []panelWindow `json:"other,omitempty"`
@@ -66,11 +67,28 @@ func panelWindowFor(window quotaWindow) panelWindow {
 	return cell
 }
 
+func summaryWindow(windows []quotaWindow) *panelWindow {
+	if len(windows) == 0 {
+		return nil
+	}
+	for _, seconds := range []int{604800, 18000} {
+		for _, window := range windows {
+			if window.Seconds == seconds && strings.HasPrefix(window.Key, "main:") {
+				summary := panelWindowFor(window)
+				return &summary
+			}
+		}
+	}
+	summary := panelWindowFor(windows[0])
+	return &summary
+}
+
 func panelAccountFor(item profile, result quotaResult, selected string) panelAccount {
 	account := panelAccount{
 		Name: item.Name, Label: item.Label, Plan: strings.ToUpper(textAt(result.Usage, "plan_type")),
 		Active: item.Active, Selected: item.Name == selected, Cached: result.Cached,
 		Unavailable: result.Usage == nil && result.Err != nil,
+		Summary:     summaryWindow(result.Windows),
 		Actions:     accountActions(item, selected),
 	}
 	for _, window := range result.Windows {

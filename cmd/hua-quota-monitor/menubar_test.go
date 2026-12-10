@@ -124,8 +124,8 @@ func TestQuotaRequestsAndHistoryCache(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			fmt.Fprint(w, `{"rate_limit":{"primary_window":{"limit_window_seconds":604800,"used_percent":40},
-"secondary_window":{"limit_window_seconds":"18000","used_percent":20}},"credits":{"balance":"25.00"}}`)
+			fmt.Fprint(w, `{"rate_limit":{"primary_window":{"limit_window_seconds":604800,"used_percent":100},
+"secondary_window":{"limit_window_seconds":"18000","used_percent":0}},"credits":{"balance":"25.00"}}`)
 		case "/backend-api/wham/rate-limit-reset-credits":
 			fmt.Fprint(w, `{"credits":[{"expires_at":"2026-12-12T15:00:00Z"}]}`)
 		default:
@@ -138,12 +138,16 @@ func TestQuotaRequestsAndHistoryCache(t *testing.T) {
 	item := profiles[0]
 	live := client.fetch(context.Background(), item, item.Path)
 	if live.Err != nil || live.Cached || len(live.Windows) != 2 || live.Windows[0].Key != "main:18000" ||
-		live.Windows[1].Key != "main:604800" || live.Reset == nil || statusText(live, true) != "80% · 25.00 点（$1.00）" {
+		live.Windows[1].Key != "main:604800" || live.Reset == nil || statusText(live, true) != "0% · 25.00 点（$1.00）" {
 		t.Fatalf("实时结果错误：%+v", live)
+	}
+	row := panelAccountFor(item, live, item.Name)
+	if row.Summary == nil || row.Summary.Label != "周额度" || row.Summary.Remaining != statusText(live, false) {
+		t.Fatalf("置顶账号行与菜单栏额度不一致：%+v", row.Summary)
 	}
 	failing.Store(true)
 	cached := client.fetch(context.Background(), item, item.Path)
-	if cached.Err == nil || !cached.Cached || statusText(cached, false) != "80%*" {
+	if cached.Err == nil || !cached.Cached || statusText(cached, false) != "0%*" {
 		t.Fatalf("失败时未恢复缓存：%+v", cached)
 	}
 	stale, _, err := cache.recent(item.ID, live.Observed.Add(11*time.Minute))
