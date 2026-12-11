@@ -496,17 +496,6 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         [row addSubview:meters];
         y += 48;
     }
-    if ([account[@"auth_required"] boolValue]) {
-        for (NSDictionary *entry in account[@"actions"]) {
-            if (![entry[@"action"] hasPrefix:@"reauthorize:"]) continue;
-            NSButton *control = button(row, @"重新授权…", NSMakeRect(14, y, 94, 24),
-                                       self, @selector(performAccountAction:));
-            control.identifier = entry[@"action"];
-            control.controlSize = NSControlSizeSmall;
-            y += 26;
-            break;
-        }
-    }
     if ([account[@"card_hint"] length]) {
         NSTextField *hint = label(row, account[@"card_hint"], NSMakeRect(18, y + 5, width - 65, 16),
                                   [NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
@@ -525,7 +514,8 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     CGFloat y = 0;
     for (NSDictionary *account in self.accounts) {
         BOOL dual = account[@"weekly"] && account[@"five_hour"];
-        BOOL hasStatus = [account[@"cached"] boolValue] || [account[@"auth_required"] boolValue];
+        BOOL needsAuth = [account[@"auth_required"] boolValue];
+        BOOL hasStatus = [account[@"cached"] boolValue] || needsAuth;
         CGFloat tileY = hasStatus ? 54 : 35;
         CGFloat tileHeight = dual ? TileHeight : 61;
         CGFloat baseHeight = tileY + tileHeight + 6;
@@ -542,14 +532,15 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         BOOL active = [account[@"active"] boolValue];
 
         if ([account[@"cached"] boolValue]) [meta addObject:@"缓存"];
-        if ([account[@"auth_required"] boolValue]) [meta addObject:@"需重新授权"];
+        if (needsAuth) [meta addObject:@"需重新授权"];
         BOOL pinned = [account[@"selected"] boolValue];
         NSString *plan = account[@"plan"];
         CGFloat top = 8;
         CGFloat left = active ? 34 : 14;
         CGFloat tileWidth = dual ? (width - 18) / 2 : width - 12;
         CGFloat moreX = active ? width - 36 : width - 108;
-        CGFloat right = moreX - 3;
+        CGFloat authWidth = 62;
+        CGFloat right = moreX - 3 - (needsAuth ? authWidth + 3 : 0);
         CGFloat headingWidth = right - left - 21;
         NSFont *planFont = [NSFont systemFontOfSize:10 weight:NSFontWeightMedium];
         CGFloat planWidth = plan.length ? MIN(76, ceil([plan sizeWithAttributes:@{NSFontAttributeName:planFont}].width) + 14) : 0;
@@ -563,7 +554,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         }
         CGFloat nameWidth = MIN(headingWidth - planWidth - 4, naturalWidth);
         NSTextField *heading = label(row, name, NSMakeRect(left, top, nameWidth, 21), nameFont,
-                                      active ? NSColor.systemBlueColor : NSColor.labelColor);
+                                      needsAuth ? NSColor.systemRedColor : (active ? NSColor.systemBlueColor : NSColor.labelColor));
         if (active) heading.toolTip = [name stringByAppendingString:@" · 当前登录"];
         CGFloat nextX = left + nameWidth + 3;
         if (plan.length) {
@@ -592,6 +583,16 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         more.toolTip = more.accessibilityLabel;
         for (NSDictionary *entry in account[@"actions"]) {
             NSString *action = entry[@"action"];
+            if (needsAuth && [action hasPrefix:@"reauthorize:"]) {
+                NSButton *auth = button(row, @"重新授权…", NSMakeRect(right + 3, 6, authWidth, 23),
+                                        self, @selector(performAccountAction:));
+                auth.controlSize = NSControlSizeSmall;
+                auth.font = [NSFont systemFontOfSize:10 weight:NSFontWeightMedium];
+                auth.identifier = action;
+                auth.enabled = ![panel[@"account_busy"] boolValue];
+                auth.accessibilityLabel = [@"重新授权 " stringByAppendingString:name];
+                continue;
+            }
             BOOL pin = [action hasPrefix:@"select:"];
             if (!pin && ![action hasPrefix:@"activate:"]) continue;
             NSString *title = pin ? @"置顶" : @"切换登录";
