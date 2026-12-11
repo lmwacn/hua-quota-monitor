@@ -226,6 +226,8 @@ func serverBusy(server appServer, home string) (bool, error) {
 	return false, nil
 }
 
+var errTaskRunning = errors.New("Codex 还有任务在运行")
+
 type reloadError struct{ error }
 
 func activateInDesktop(store accountStore, name string, app desktopApp) error {
@@ -246,7 +248,7 @@ func activateInDesktop(store accountStore, name string, app desktopApp) error {
 			return errors.New("无法确认 Codex 后台是否空闲，请稍后重试")
 		}
 		if busy {
-			return errors.New("Codex 还有任务在运行，请等任务结束后再切换")
+			return errTaskRunning
 		}
 	}
 	check := func() error {

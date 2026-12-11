@@ -118,6 +118,21 @@ int confirm_action(const char *title, const char *message) {
     return [dialog runModal] == NSAlertFirstButtonReturn;
 }
 
+int confirm_end_task(const char *title, const char *message) {
+    NSString *heading = string(title);
+    NSString *detail = string(message);
+    __block int accepted = 0;
+    void (^show)(void) = ^{
+        NSAlert *dialog = alert(heading, detail);
+        [[dialog addButtonWithTitle:@"结束任务并切换"] setKeyEquivalent:@""];
+        [[dialog addButtonWithTitle:@"取消"] setKeyEquivalent:@"\e"];
+        accepted = [dialog runModal] == NSAlertFirstButtonReturn;
+    };
+    if (NSThread.isMainThread) show();
+    else dispatch_sync(dispatch_get_main_queue(), show);
+    return accepted;
+}
+
 char *read_text(const char *title, const char *initial) {
     NSAlert *dialog = alert(string(title), @"");
     NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 280, 24)];

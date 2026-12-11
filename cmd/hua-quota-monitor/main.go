@@ -564,7 +564,27 @@ func (c *menuController) activate(name string) error {
 		C.open_desktop()
 		return nil
 	case 1:
-		return activateInDesktop(c.store, name, apps[0])
+		err := activateInDesktop(c.store, name, apps[0])
+		if !errors.Is(err, errTaskRunning) {
+			return err
+		}
+		accepted := false
+		withCString("Codex 任务仍在运行", func(t *C.char) {
+			withCString("结束当前任务并重启 Codex 切换账号？当前任务可能无法恢复。", func(d *C.char) {
+				accepted = C.confirm_end_task(t, d) != 0
+			})
+		})
+		if !accepted {
+			return nil
+		}
+		if C.quit_desktop_wait(C.int(apps[0].PID)) == 0 {
+			return errors.New("Codex 尚未退出，账号未切换")
+		}
+		if err := c.store.change(name, "activate", "", nil); err != nil {
+			return err
+		}
+		C.open_desktop()
+		return nil
 	default:
 		return errors.New("检测到多个 ChatGPT 桌面进程，请关闭多余实例后重试")
 	}
