@@ -131,3 +131,19 @@ func TestResetCardCountdownBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestSwitchActionAfterReauthorization(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		item := profile{Name: "work", Active: active}
+		for _, err := range []error{errLoginExpired, nil} {
+			row := panelAccountFor(item, quotaResult{Err: err}, "")
+			actions := map[string]int{}
+			for _, entry := range row.Actions {
+				actions[entry.Action]++
+			}
+			if actions["reauthorize:work"] != 1 || (actions["activate:work"] == 1) != (!active && err == nil) {
+				t.Fatalf("active=%v err=%v actions=%v", active, err, actions)
+			}
+		}
+	}
+}

@@ -230,7 +230,8 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     if (_switchTarget) {
         BOOL available = NO;
         for (NSDictionary *account in self.accounts) {
-            if ([account[@"name"] isEqualToString:_switchTarget] && ![account[@"active"] boolValue]) available = YES;
+            if ([account[@"name"] isEqualToString:_switchTarget] && ![account[@"active"] boolValue]
+                && ![account[@"auth_required"] boolValue]) available = YES;
         }
         if (!available || [_model[@"panel"][@"account_busy"] boolValue]) {
             [self cancelSwitch:nil];
@@ -538,9 +539,8 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         CGFloat top = 8;
         CGFloat left = active ? 34 : 14;
         CGFloat tileWidth = dual ? (width - 18) / 2 : width - 12;
-        CGFloat moreX = active ? width - 36 : width - 108;
-        CGFloat authWidth = 62;
-        CGFloat right = moreX - 3 - (needsAuth ? authWidth + 3 : 0);
+        CGFloat moreX = active && !needsAuth ? width - 36 : width - 108;
+        CGFloat right = moreX - 3;
         CGFloat headingWidth = right - left - 21;
         NSFont *planFont = [NSFont systemFontOfSize:10 weight:NSFontWeightMedium];
         CGFloat planWidth = plan.length ? MIN(76, ceil([plan sizeWithAttributes:@{NSFontAttributeName:planFont}].width) + 14) : 0;
@@ -583,19 +583,10 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         more.toolTip = more.accessibilityLabel;
         for (NSDictionary *entry in account[@"actions"]) {
             NSString *action = entry[@"action"];
-            if (needsAuth && [action hasPrefix:@"reauthorize:"]) {
-                NSButton *auth = button(row, @"重新授权…", NSMakeRect(right + 3, 6, authWidth, 23),
-                                        self, @selector(performAccountAction:));
-                auth.controlSize = NSControlSizeSmall;
-                auth.font = [NSFont systemFontOfSize:10 weight:NSFontWeightMedium];
-                auth.identifier = action;
-                auth.enabled = ![panel[@"account_busy"] boolValue];
-                auth.accessibilityLabel = [@"重新授权 " stringByAppendingString:name];
-                continue;
-            }
             BOOL pin = [action hasPrefix:@"select:"];
-            if (!pin && ![action hasPrefix:@"activate:"]) continue;
-            NSString *title = pin ? @"置顶" : @"切换登录";
+            BOOL reauthorize = needsAuth && [action hasPrefix:@"reauthorize:"];
+            if (!pin && !reauthorize && ![action hasPrefix:@"activate:"]) continue;
+            NSString *title = pin ? @"置顶" : (reauthorize ? @"重新授权" : @"切换登录");
             NSButton *control;
             if (pin) {
                 NSImage *icon = [NSImage imageWithSystemSymbolName:@"pin" accessibilityDescription:title];
@@ -605,8 +596,9 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
                 control.contentTintColor = NSColor.secondaryLabelColor;
                 [row addSubview:control];
             } else {
-                control = button(row, [title stringByAppendingString:@" ›"], NSMakeRect(width - 77, 6, 70, 23),
-                                 self, @selector(requestSwitch:));
+                control = button(row, reauthorize ? title : [title stringByAppendingString:@" ›"],
+                                 NSMakeRect(width - 77, 6, 70, 23), self,
+                                 reauthorize ? @selector(performAccountAction:) : @selector(requestSwitch:));
                 control.enabled = ![panel[@"account_busy"] boolValue];
                 control.bordered = NO;
                 control.wantsLayer = YES;

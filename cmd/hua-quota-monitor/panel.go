@@ -87,12 +87,14 @@ func summaryWindow(windows []quotaWindow) *panelWindow {
 }
 
 func panelAccountFor(item profile, result quotaResult, selected string) panelAccount {
+	needsAuth := errors.Is(result.Err, errLoginExpired)
 	account := panelAccount{
 		Name: item.Name, Label: item.Label, Plan: strings.ToUpper(textAt(result.Usage, "plan_type")),
 		Active: item.Active, Selected: item.Name == selected, Cached: result.Cached,
-		Unavailable: result.Usage == nil && result.Err != nil,
-		Summary:     summaryWindow(result.Windows),
-		Actions:     accountActions(item, selected),
+		Unavailable:  result.Usage == nil && result.Err != nil,
+		Summary:      summaryWindow(result.Windows),
+		AuthRequired: needsAuth,
+		Actions:      accountActions(item, selected, needsAuth),
 	}
 	for _, window := range result.Windows {
 		cell := panelWindowFor(window)
@@ -107,7 +109,6 @@ func panelAccountFor(item profile, result quotaResult, selected string) panelAcc
 		}
 	}
 	account.Detail = accountSupplement(result)
-	account.AuthRequired = errors.Is(result.Err, errLoginExpired)
 	count := numeric(mapAt(result.Usage, "rate_limit_reset_credits")["available_count"])
 	if count != nil && *count > 0 {
 		account.CardHint = fmt.Sprintf("重置卡 %.0f 张", *count)

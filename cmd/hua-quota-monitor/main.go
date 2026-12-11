@@ -395,7 +395,7 @@ func accountSupplement(result quotaResult) []menuEntry {
 	return items
 }
 
-func accountActions(item profile, main string) []menuEntry {
+func accountActions(item profile, main string, needsAuth bool) []menuEntry {
 	var actions []menuEntry
 	if item.Name == main {
 		actions = append(actions, line("顶栏主账号"))
@@ -404,7 +404,7 @@ func accountActions(item profile, main string) []menuEntry {
 	}
 	if item.Active {
 		actions = append(actions, line("ChatGPT 当前账号"))
-	} else {
+	} else if !needsAuth {
 		actions = append(actions, action("切换 ChatGPT 登录账号", "activate:"+item.Name))
 	}
 	return append(actions, action("打开账号 JSON 所在位置", "reveal:"+item.Name),
@@ -431,7 +431,7 @@ func (c *menuController) renderLocked() {
 			model.Items = append([]menuEntry{line("顶栏主账号：" + item.Label)}, details...)
 		}
 		details = append(details, divider())
-		details = append(details, accountActions(item, main)...)
+		details = append(details, accountActions(item, main, errors.Is(result.Err, errLoginExpired))...)
 		accounts = append(accounts, menuEntry{Title: title, Children: details})
 	}
 	if c.refreshError != nil {
