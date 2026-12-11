@@ -118,13 +118,12 @@ int confirm_action(const char *title, const char *message) {
     return [dialog runModal] == NSAlertFirstButtonReturn;
 }
 
-int confirm_end_task(const char *title, const char *message) {
-    NSString *heading = string(title);
-    NSString *detail = string(message);
+int confirm_restart_desktop_server(void) {
     __block int accepted = 0;
     void (^show)(void) = ^{
-        NSAlert *dialog = alert(heading, detail);
-        [[dialog addButtonWithTitle:@"结束任务并切换"] setKeyEquivalent:@""];
+        NSAlert *dialog = alert(@"Codex 还有任务在运行",
+            @"重启后台会中断正在运行的任务，Codex 窗口会保持打开。切换后可回到原对话继续。");
+        [[dialog addButtonWithTitle:@"重启后台并切换"] setKeyEquivalent:@""];
         [[dialog addButtonWithTitle:@"取消"] setKeyEquivalent:@"\e"];
         accepted = [dialog runModal] == NSAlertFirstButtonReturn;
     };

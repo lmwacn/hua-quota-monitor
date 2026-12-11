@@ -226,11 +226,9 @@ func serverBusy(server appServer, home string) (bool, error) {
 	return false, nil
 }
 
-var errTaskRunning = errors.New("Codex 还有任务在运行")
-
 type reloadError struct{ error }
 
-func activateInDesktop(store accountStore, name string, app desktopApp) error {
+func activateInDesktop(store accountStore, name string, app desktopApp, confirmRestart func() bool) error {
 	home, err := filepath.EvalSymlinks(filepath.Dir(store.canonical))
 	if err != nil {
 		return err
@@ -242,15 +240,18 @@ func activateInDesktop(store accountStore, name string, app desktopApp) error {
 	if len(servers) == 0 {
 		return errors.New("没有找到使用此登录文件的 ChatGPT 后台进程。请打开 Codex 界面后重试")
 	}
+	taskRunning := false
 	for server := range servers {
 		busy, err := serverBusy(server, home)
 		if err != nil {
 			return errors.New("无法确认 Codex 后台是否空闲，请稍后重试")
 		}
-		if busy {
-			return errTaskRunning
-		}
+		taskRunning = taskRunning || busy
 	}
+	if taskRunning && !confirmRestart() {
+		return nil
+	}
+
 	check := func() error {
 		current, err := desktopServers(app, home)
 		if err != nil {
