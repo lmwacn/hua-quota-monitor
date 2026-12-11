@@ -49,6 +49,15 @@ NSMenu *quota_menu_for_entries(NSArray *items) {
     return [menu autorelease];
 }
 
+static NSImage *application_icon(NSImage *mark) {
+    return [NSImage imageWithSize:NSMakeSize(64, 64) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        [[NSColor colorWithSRGBRed:0.13 green:0.16 blue:0.21 alpha:1] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(rect, 2, 2) xRadius:14 yRadius:14] fill];
+        [mark drawInRect:NSInsetRect(rect, 9, 9)];
+        return YES;
+    }];
+}
+
 void run_menu(const void *icon_data, size_t icon_size) {
     @autoreleasepool {
         NSApplication *app = NSApplication.sharedApplication;
@@ -57,6 +66,7 @@ void run_menu(const void *icon_data, size_t icon_size) {
         statusItem = [[NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength] retain];
         NSData *data = [NSData dataWithBytes:icon_data length:icon_size];
         NSImage *icon = [[[NSImage alloc] initWithData:data] autorelease];
+        app.applicationIconImage = application_icon([[icon copy] autorelease]);
         icon.size = NSMakeSize(18, 18);
         icon.template = YES;
         icon.accessibilityDescription = @"Codex 额度";
@@ -83,6 +93,7 @@ void update_menu(const char *json) {
 static NSAlert *alert(NSString *title, NSString *message) {
     [NSApplication.sharedApplication activateIgnoringOtherApps:YES];
     NSAlert *dialog = [[NSAlert alloc] init];
+    dialog.icon = NSApp.applicationIconImage;
     dialog.messageText = title;
     dialog.informativeText = message;
     return [dialog autorelease];
