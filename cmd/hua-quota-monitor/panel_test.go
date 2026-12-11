@@ -147,3 +147,20 @@ func TestSwitchActionAfterReauthorization(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthorizationRecovery(t *testing.T) {
+	expired := errors.Join(errLoginExpired, errLoginExpired)
+	c := menuController{loginTarget: "first", loginURL: "https://example.test/", profiles: []profile{{Name: "first"}, {Name: "second"}}, results: map[string]quotaResult{"first": {Err: expired}}}
+	rows := c.panelModelLocked("", nil, nil).Accounts
+	if !rows[0].ResumeAuth || rows[1].ResumeAuth {
+		t.Fatal("继续授权入口未绑定到发起授权的账号")
+	}
+	last := rows[0].Detail[len(rows[0].Detail)-1]
+	if last.Title != "需要重新授权" || last.Tooltip != expired.Error() {
+		t.Fatal(last)
+	}
+	c.loginURL = ""
+	if c.panelModelLocked("", nil, nil).Accounts[0].ResumeAuth {
+		t.Fatal("没有授权链接时不应显示继续入口")
+	}
+}

@@ -39,6 +39,7 @@ NSMenu *quota_menu_for_entries(NSArray *items) {
             action:action ? @selector(select:) : nil keyEquivalent:@""];
         item.target = target;
         item.representedObject = action;
+        item.toolTip = entry[@"tooltip"];
         if (entry[@"children"]) item.submenu = quota_menu_for_entries(entry[@"children"]);
         item.enabled = action || item.submenu;
         if ([entry[@"checked"] boolValue]) item.state = NSControlStateValueOn;

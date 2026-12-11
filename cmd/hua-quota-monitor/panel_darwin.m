@@ -516,6 +516,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     for (NSDictionary *account in self.accounts) {
         BOOL dual = account[@"weekly"] && account[@"five_hour"];
         BOOL needsAuth = [account[@"auth_required"] boolValue];
+        BOOL resumeAuth = [account[@"resume_auth"] boolValue];
         BOOL hasStatus = [account[@"cached"] boolValue] || needsAuth;
         CGFloat tileY = hasStatus ? 54 : 35;
         CGFloat tileHeight = dual ? TileHeight : 61;
@@ -539,7 +540,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         CGFloat top = 8;
         CGFloat left = active ? 34 : 14;
         CGFloat tileWidth = dual ? (width - 18) / 2 : width - 12;
-        CGFloat moreX = active && !needsAuth ? width - 36 : width - 108;
+        CGFloat moreX = active && !needsAuth && !resumeAuth ? width - 36 : width - 108;
         CGFloat right = moreX - 3;
         CGFloat headingWidth = right - left - 21;
         NSFont *planFont = [NSFont systemFontOfSize:10 weight:NSFontWeightMedium];
@@ -584,9 +585,10 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         for (NSDictionary *entry in account[@"actions"]) {
             NSString *action = entry[@"action"];
             BOOL pin = [action hasPrefix:@"select:"];
-            BOOL reauthorize = needsAuth && [action hasPrefix:@"reauthorize:"];
-            if (!pin && !reauthorize && ![action hasPrefix:@"activate:"]) continue;
-            NSString *title = pin ? @"置顶" : (reauthorize ? @"重新授权" : @"切换登录");
+            BOOL reauthorize = (needsAuth || resumeAuth) && [action hasPrefix:@"reauthorize:"];
+            if (!pin && !reauthorize && (resumeAuth || ![action hasPrefix:@"activate:"])) continue;
+            NSString *title = pin ? @"置顶" : @"切换登录";
+            if (reauthorize) title = resumeAuth ? @"继续授权" : @"重新授权";
             NSButton *control;
             if (pin) {
                 NSImage *icon = [NSImage imageWithSystemSymbolName:@"pin" accessibilityDescription:title];
@@ -599,16 +601,21 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
                 control = button(row, reauthorize ? title : [title stringByAppendingString:@" ›"],
                                  NSMakeRect(width - 77, 6, 70, 23), self,
                                  reauthorize ? @selector(performAccountAction:) : @selector(requestSwitch:));
-                control.enabled = ![panel[@"account_busy"] boolValue];
+                control.enabled = resumeAuth || ![panel[@"account_busy"] boolValue];
                 control.bordered = NO;
                 control.wantsLayer = YES;
                 control.layer.cornerRadius = 5;
                 control.layer.borderWidth = 0.7;
-                control.layer.borderColor = NSColor.separatorColor.CGColor;
+                NSColor *border = NSColor.separatorColor;
+                if (reauthorize) {
+                    control.contentTintColor = NSColor.systemRedColor;
+                    border = [NSColor.systemRedColor colorWithAlphaComponent:control.enabled ? 0.65 : 0.25];
+                }
+                control.layer.borderColor = border.CGColor;
                 control.controlSize = NSControlSizeSmall;
                 control.font = [NSFont systemFontOfSize:10 weight:NSFontWeightMedium];
             }
-            control.identifier = action;
+            control.identifier = reauthorize && resumeAuth ? [@"reopen-login:" stringByAppendingString:row.identifier] : action;
             control.accessibilityLabel = [NSString stringWithFormat:@"%@ %@", title, name];
             control.toolTip = pin ? @"移到首行并在菜单栏显示此账号的额度" : control.accessibilityLabel;
         }

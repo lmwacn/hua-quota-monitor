@@ -33,6 +33,7 @@ import (
 
 type menuEntry struct {
 	Title     string      `json:"title,omitempty"`
+	Tooltip   string      `json:"tooltip,omitempty"`
 	Action    string      `json:"action,omitempty"`
 	Separator bool        `json:"separator,omitempty"`
 	Checked   bool        `json:"checked,omitempty"`
@@ -62,6 +63,7 @@ type menuController struct {
 	loginCancel  context.CancelFunc
 	loginDone    chan struct{}
 	loginURL     string
+	loginTarget  string
 }
 
 var controller *menuController
@@ -378,12 +380,14 @@ func accountSupplement(result quotaResult) []menuEntry {
 		credits = append(credits, line(placeholder))
 	}
 	items = append(items, menuEntry{Title: creditTitle, Children: credits})
-	if result.Usage == nil || result.Err != nil {
-		message := "额度待刷新"
-		if result.Err != nil {
-			message = result.Err.Error()
+	if result.Err != nil {
+		title := "查询失败"
+		if errors.Is(result.Err, errLoginExpired) {
+			title = "需要重新授权"
 		}
-		items = append(items, line(message))
+		items = append(items, menuEntry{Title: title, Tooltip: result.Err.Error()})
+	} else if result.Usage == nil {
+		items = append(items, line("额度待刷新"))
 	}
 	if result.Usage != nil {
 		label := "更新"
@@ -614,6 +618,7 @@ func (c *menuController) startLogin(label, target string, temporary bool) {
 	done := make(chan struct{})
 	c.loginCancel = cancel
 	c.loginDone = done
+	c.loginTarget = target
 	c.renderLocked()
 	c.mu.Unlock()
 	go func() {
@@ -629,6 +634,7 @@ func (c *menuController) startLogin(label, target string, temporary bool) {
 		c.mu.Lock()
 		c.loginCancel = nil
 		c.loginDone = nil
+		c.loginTarget = ""
 		c.loginURL = ""
 		c.renderLocked()
 		c.mu.Unlock()
@@ -777,6 +783,9 @@ func quotaMenuAction(value *C.char) {
 	case "reopen-login":
 		c.mu.Lock()
 		address := c.loginURL
+		if name != "" && name != c.loginTarget {
+			address = ""
+		}
 		c.mu.Unlock()
 		if address != "" {
 			withCString(address, func(text *C.char) { C.show_authorization_url(text) })

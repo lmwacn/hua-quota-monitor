@@ -31,6 +31,7 @@ type panelAccount struct {
 	FiveHour     *panelWindow  `json:"five_hour,omitempty"`
 	Weekly       *panelWindow  `json:"weekly,omitempty"`
 	Other        []panelWindow `json:"other,omitempty"`
+	ResumeAuth   bool          `json:"resume_auth,omitempty"`
 	AuthRequired bool          `json:"auth_required,omitempty"`
 	CardTooltip  string        `json:"card_tooltip,omitempty"`
 	CardHint     string        `json:"card_hint,omitempty"`
@@ -168,7 +169,9 @@ func (c *menuController) panelModelLocked(selected string, additions, settings [
 			newest = result.Observed
 		}
 		panel.HasError = panel.HasError || result.Err != nil
-		panel.Accounts = append(panel.Accounts, panelAccountFor(item, result, selected))
+		account := panelAccountFor(item, result, selected)
+		account.ResumeAuth = c.loginTarget != "" && c.loginTarget == item.Name && c.loginURL != ""
+		panel.Accounts = append(panel.Accounts, account)
 	}
 	if !newest.IsZero() {
 		panel.Updated = newest.Local().Format("15:04")
