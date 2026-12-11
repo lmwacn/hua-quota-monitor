@@ -3,7 +3,7 @@
 
 #include <stddef.h>
 
-void run_menu(const void *icon_data, size_t icon_size);
+void run_menu(const void *icon_data, size_t icon_size, const void *app_icon_data, size_t app_icon_size);
 void update_menu(const char *json);
 void show_message(const char *title, const char *message);
 int confirm_action(const char *title, const char *message);

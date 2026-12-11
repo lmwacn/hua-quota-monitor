@@ -20,7 +20,7 @@ from src.usage_monitor import UsageMonitor
 def quota_text(result: dict) -> str:
     usage = result.get("usage")
     if usage is None:
-        return "Codex · 查询失败（右键查看详情）"
+        return "Tide · 查询失败（右键查看详情）"
     parts = []
     for label, window in rate_limit_windows(usage.get("rate_limit") or {}):
         try:
@@ -30,7 +30,7 @@ def quota_text(result: dict) -> str:
         except (KeyError, TypeError, ValueError):
             continue
         parts.append(f"{label} {max(0, min(100, 100-used)):.0f}%")
-    text = "Codex · " + (" ｜ ".join(parts) or "暂无额度窗口")
+    text = "Tide · " + (" ｜ ".join(parts) or "暂无额度窗口")
     return text + (" · 缓存" if result.get("usage_cached") else "")
 
 
@@ -54,15 +54,16 @@ def run_widget(*, auth_file: Path, base_url: str, store_dir: Path, interval: int
                            monitor=UsageMonitor(store_dir / "usage-history.sqlite3"),
                            account_store=store)
     root = tk.Tk()
-    root.title("Codex 额度")
+    root.title("Tide")
     root.overrideredirect(True)
     root.attributes("-topmost", True)
     root.attributes("-alpha", 1.0)
     root.attributes("-transparentcolor", "")
     root.configure(bg="#222b38")
-    logo = Image.open(Path(__file__).resolve().parent.parent / "assets" / "codex-logo.png").convert("RGBA")
+    assets_dir = Path(__file__).resolve().parent.parent / "assets"
+    logo = Image.open(assets_dir / "tide-mark.png").convert("RGBA")
     logo_photo = ImageTk.PhotoImage(logo.resize((22, 22), Image.Resampling.LANCZOS))
-    label = tk.Label(root, image=logo_photo, compound="left", text="Codex · 正在读取额度…", bg="#222b38", fg="#ffffff",
+    label = tk.Label(root, image=logo_photo, compound="left", text="Tide · 正在读取额度…", bg="#222b38", fg="#ffffff",
                      font=("Microsoft YaHei UI", 10, "bold"), padx=12, pady=4, cursor="arrow")
     label.pack(side="left")
     events = queue.Queue()
@@ -280,7 +281,8 @@ def run_widget(*, auth_file: Path, base_url: str, store_dir: Path, interval: int
     label.bind("<Button-1>", press)
     label.bind("<B1-Motion>", move)
     label.bind("<ButtonRelease-1>", release)
-    image = logo.resize((64, 64), Image.Resampling.LANCZOS)
+    image = Image.open(assets_dir / "tide-icon.png").convert("RGBA")
+    image = image.resize((64, 64), Image.Resampling.LANCZOS)
     def callback(action):
         return lambda icon, item: events.put(("action", action))
     def queued_call(action):
@@ -301,7 +303,7 @@ def run_widget(*, auth_file: Path, base_url: str, store_dir: Path, interval: int
         yield pystray.MenuItem("额度详情", callback("menu"), default=True, visible=False)
         yield from tray_items(entries())
 
-    icon = pystray.Icon("hua-quota-monitor", image, "Codex 额度监控", pystray.Menu(tray_menu))
+    icon = pystray.Icon("hua-quota-monitor", image, "Tide", pystray.Menu(tray_menu))
     threading.Thread(target=icon.run, daemon=True, name="windows-tray").start()
 
     place(save=False)

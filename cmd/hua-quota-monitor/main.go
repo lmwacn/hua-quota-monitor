@@ -28,7 +28,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/lmwacn/hua-quota-monitor/assets"
+	"github.com/lmwacn/codex-tide/assets"
 )
 
 type menuEntry struct {
@@ -146,7 +146,9 @@ func run() error {
 	go controller.poll(max(60*time.Second, *interval))
 	icon := C.CBytes(assets.MenubarIcon)
 	defer C.free(icon)
-	C.run_menu(icon, C.size_t(len(assets.MenubarIcon)))
+	appIcon := C.CBytes(assets.AppIcon)
+	defer C.free(appIcon)
+	C.run_menu(icon, C.size_t(len(assets.MenubarIcon)), appIcon, C.size_t(len(assets.AppIcon)))
 	return nil
 }
 

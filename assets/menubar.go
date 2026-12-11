@@ -2,5 +2,8 @@ package assets
 
 import _ "embed"
 
-//go:embed codex-menubar.svg
+//go:embed tide-mark.png
 var MenubarIcon []byte
+
+//go:embed tide-icon.png
+var AppIcon []byte

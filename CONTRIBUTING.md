@@ -1,6 +1,6 @@
 # 贡献指南
 
-感谢你参与 `hua-quota-monitor`。
+感谢你参与 Tide。
 
 ## 开始开发
 

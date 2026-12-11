@@ -279,7 +279,7 @@ def cmd_account(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="hua-quota-monitor",
+        prog="tide",
         description="本地监控 Codex 额度，并查询 OpenAI API 用量与费用。",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)

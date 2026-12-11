@@ -650,7 +650,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     CGFloat displayHeight = MIN(y, AccountsHeightLimit);
     CGFloat footerY = AccountsTop + displayHeight;
     QuotaPanelView *content = panel_view(NSMakeRect(0, 0, panelWidth, footerY + 34));
-    label(content, @"Codex 额度", NSMakeRect(PanelInset + 3, 10, 160, 21),
+    label(content, @"Tide", NSMakeRect(PanelInset + 3, 10, 160, 21),
           [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold], NSColor.labelColor);
     NSButton *reload = toolbar_button(content, @"arrow.clockwise", @"刷新所有账号", panelWidth - 67,
                                       self, @selector(refresh:));
