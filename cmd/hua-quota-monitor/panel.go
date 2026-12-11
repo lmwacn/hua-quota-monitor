@@ -12,11 +12,12 @@ import (
 )
 
 type panelWindow struct {
-	Label     string   `json:"label"`
-	Remaining string   `json:"remaining"`
-	Reset     string   `json:"reset,omitempty"`
-	Level     string   `json:"level,omitempty"`
-	Fraction  *float64 `json:"fraction,omitempty"`
+	Label          string   `json:"label"`
+	Remaining      string   `json:"remaining"`
+	Reset          string   `json:"reset,omitempty"`
+	ResetCountdown string   `json:"reset_countdown,omitempty"`
+	Level          string   `json:"level,omitempty"`
+	Fraction       *float64 `json:"fraction,omitempty"`
 }
 
 type panelAccount struct {
@@ -51,7 +52,7 @@ type panelModel struct {
 	Settings      []menuEntry    `json:"settings"`
 }
 
-func panelWindowFor(window quotaWindow) panelWindow {
+func panelWindowFor(window quotaWindow, now time.Time) panelWindow {
 	cell := panelWindow{Label: window.Label, Remaining: "暂无"}
 	if window.Used != nil {
 		remaining := 100 - int(math.Round(math.Max(0, math.Min(100, *window.Used))))
@@ -66,39 +67,46 @@ func panelWindowFor(window quotaWindow) panelWindow {
 		}
 	}
 	if window.Reset != nil && *window.Reset > 0 {
-		cell.Reset = time.Unix(int64(*window.Reset), 0).Local().Format("01-02 15:04")
+		reset := time.Unix(int64(*window.Reset), 0).Local()
+		cell.Reset = reset.Format("01-02 15:04")
+		if reset.After(now) {
+			cell.ResetCountdown = countdown(reset.Sub(now)) + "重置"
+		} else {
+			cell.ResetCountdown = "已到重置时间"
+		}
 	}
 	return cell
 }
 
-func summaryWindow(windows []quotaWindow) *panelWindow {
+func summaryWindow(windows []quotaWindow, now time.Time) *panelWindow {
 	if len(windows) == 0 {
 		return nil
 	}
 	for _, seconds := range []int{604800, 18000} {
 		for _, window := range windows {
 			if window.Seconds == seconds && strings.HasPrefix(window.Key, "main:") {
-				summary := panelWindowFor(window)
+				summary := panelWindowFor(window, now)
 				return &summary
 			}
 		}
 	}
-	summary := panelWindowFor(windows[0])
+	summary := panelWindowFor(windows[0], now)
 	return &summary
 }
 
 func panelAccountFor(item profile, result quotaResult, selected string) panelAccount {
+	now := time.Now()
 	needsAuth := errors.Is(result.Err, errLoginExpired)
 	account := panelAccount{
 		Name: item.Name, Label: item.Label, Plan: strings.ToUpper(textAt(result.Usage, "plan_type")),
 		Active: item.Active, Selected: item.Name == selected, Cached: result.Cached,
 		Unavailable:  result.Usage == nil && result.Err != nil,
-		Summary:      summaryWindow(result.Windows),
+		Summary:      summaryWindow(result.Windows, now),
 		AuthRequired: needsAuth,
 		Actions:      accountActions(item, selected, needsAuth),
 	}
 	for _, window := range result.Windows {
-		cell := panelWindowFor(window)
+		cell := panelWindowFor(window, now)
 		primary := strings.HasPrefix(window.Key, "main:")
 		switch {
 		case primary && window.Seconds == 18000 && account.FiveHour == nil:
@@ -117,27 +125,26 @@ func panelAccountFor(item profile, result quotaResult, selected string) panelAcc
 		account.CardHint = fmt.Sprintf("重置卡 %d 张", len(listAt(result.Reset, "credits")))
 	}
 	if account.CardHint != "" {
-		now := time.Now()
 		if expiry := nextResetCardExpiry(result.Reset, now); !expiry.IsZero() {
-			account.CardHint += " · " + resetCardCountdown(expiry.Sub(now))
+			account.CardHint += " · " + countdown(expiry.Sub(now)) + "到期"
 			account.CardTooltip = "最近一张到期时间：" + expiry.Local().Format("2006-01-02 15:04")
 		}
 	}
 	return account
 }
 
-func resetCardCountdown(remaining time.Duration) string {
+func countdown(remaining time.Duration) string {
 	hours := int(remaining / time.Hour)
 	minutes := int(remaining/time.Minute) % 60
 	switch {
 	case hours >= 24:
-		return fmt.Sprintf("还有 %d 天 %d 小时到期", hours/24, hours%24)
+		return fmt.Sprintf("还有 %d 天 %d 小时", hours/24, hours%24)
 	case hours > 0:
-		return fmt.Sprintf("还有 %d 小时 %d 分钟到期", hours, minutes)
+		return fmt.Sprintf("还有 %d 小时 %d 分钟", hours, minutes)
 	case minutes > 0:
-		return fmt.Sprintf("还有 %d 分钟到期", minutes)
+		return fmt.Sprintf("还有 %d 分钟", minutes)
 	default:
-		return "不足 1 分钟到期"
+		return "不足 1 分钟"
 	}
 }
 

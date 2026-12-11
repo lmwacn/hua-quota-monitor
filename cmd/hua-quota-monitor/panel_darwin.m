@@ -120,7 +120,7 @@ static NSColor *window_color(NSDictionary *window) {
 
 static void quota_meter(NSView *row, NSDictionary *window, CGFloat x, CGFloat width) {
     NSString *value = window[@"remaining"] ?: @"暂无";
-    NSString *reset = window[@"reset"];
+    NSString *reset = window[@"reset_countdown"];
     NSString *name = window[@"label"];
     if ([name isEqualToString:@"周额度"]) name = @"本周";
     if ([name isEqualToString:@"月额度"]) name = @"本月";
@@ -146,10 +146,10 @@ static void quota_meter(NSView *row, NSDictionary *window, CGFloat x, CGFloat wi
         [track addSubview:fill];
     }
     if (reset.length) {
-        NSTextField *time = label(row, [reset stringByAppendingString:@" 重置"], NSMakeRect(x, barY + 7, width, 14),
+        NSTextField *time = label(row, reset, NSMakeRect(x, barY + 7, width, 14),
                                   [NSFont monospacedDigitSystemFontOfSize:9 weight:NSFontWeightRegular],
                                   NSColor.secondaryLabelColor);
-        time.toolTip = [reset stringByAppendingString:@" 重置"];
+        time.toolTip = [window[@"reset"] stringByAppendingString:@" 重置"];
     }
 }
 
@@ -170,10 +170,12 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     label(row, caption, NSMakeRect(10, wide ? 10 : 5, wide ? width - 140 : width - 20, 18),
           [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold], NSColor.labelColor);
     NSString *summary = window ? [NSString stringWithFormat:@"%@ %@", caption, window[@"remaining"]] : caption;
-    if ([window[@"reset"] length]) {
-        NSString *reset = [window[@"reset"] stringByAppendingString:@" 重置"];
-        label(row, reset, NSMakeRect(wide ? 10 : 2, wide ? 33 : 66, wide ? width - 140 : width - 4, 16),
-              [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular], NSColor.secondaryLabelColor).alignment = wide ? NSTextAlignmentLeft : NSTextAlignmentCenter;
+    NSString *reset = window[@"reset_countdown"];
+    if (reset.length) {
+        NSTextField *time = label(row, reset, NSMakeRect(wide ? 10 : 2, wide ? 33 : 66, wide ? width - 140 : width - 4, 16),
+                                  [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular], NSColor.secondaryLabelColor);
+        time.alignment = wide ? NSTextAlignmentLeft : NSTextAlignmentCenter;
+        time.toolTip = [window[@"reset"] stringByAppendingString:@" 重置"];
         summary = [NSString stringWithFormat:@"%@，%@", summary, reset];
     }
     return summary;

@@ -321,7 +321,7 @@ func windowText(window quotaWindow) string {
 
 func statusText(result quotaResult, showBalance bool) string {
 	title := "—"
-	if summary := summaryWindow(result.Windows); summary != nil && summary.Fraction != nil {
+	if summary := summaryWindow(result.Windows, time.Now()); summary != nil && summary.Fraction != nil {
 		title = summary.Remaining
 	}
 	balance := numeric(mapAt(result.Usage, "credits")["balance"])

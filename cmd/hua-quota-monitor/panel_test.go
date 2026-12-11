@@ -89,7 +89,7 @@ func TestRemainingQuotaColorThresholds(t *testing.T) {
 		{0, "low"}, {10, "low"}, {11, "caution"}, {25, "caution"}, {26, ""}, {100, ""},
 	} {
 		used := 100 - tc.remaining
-		window := panelWindowFor(quotaWindow{Used: &used})
+		window := panelWindowFor(quotaWindow{Used: &used}, time.Now())
 		if window.Level != tc.level || window.Fraction == nil || *window.Fraction != tc.remaining/100 {
 			t.Errorf("剩余 %.0f%% 的状态有误：%+v", tc.remaining, window)
 		}
@@ -117,16 +117,16 @@ func TestNextResetCardExpiry(t *testing.T) {
 	}
 }
 
-func TestResetCardCountdownBoundaries(t *testing.T) {
+func TestCountdownBoundaries(t *testing.T) {
 	for remaining, want := range map[time.Duration]string{
-		24 * time.Hour:             "还有 1 天 0 小时到期",
-		24*time.Hour - time.Second: "还有 23 小时 59 分钟到期",
-		time.Hour:                  "还有 1 小时 0 分钟到期",
-		time.Hour - time.Second:    "还有 59 分钟到期",
-		time.Minute:                "还有 1 分钟到期",
-		time.Second:                "不足 1 分钟到期",
+		24 * time.Hour:             "还有 1 天 0 小时",
+		24*time.Hour - time.Second: "还有 23 小时 59 分钟",
+		time.Hour:                  "还有 1 小时 0 分钟",
+		time.Hour - time.Second:    "还有 59 分钟",
+		time.Minute:                "还有 1 分钟",
+		time.Second:                "不足 1 分钟",
 	} {
-		if got := resetCardCountdown(remaining); got != want {
+		if got := countdown(remaining); got != want {
 			t.Errorf("%v: %q, want %q", remaining, got, want)
 		}
 	}
@@ -162,5 +162,25 @@ func TestAuthorizationRecovery(t *testing.T) {
 	c.loginURL = ""
 	if c.panelModelLocked("", nil, nil).Accounts[0].ResumeAuth {
 		t.Fatal("没有授权链接时不应显示继续入口")
+	}
+}
+
+func TestQuotaWindowResetCountdown(t *testing.T) {
+	now := time.Date(2026, time.December, 11, 20, 0, 0, 0, time.Local)
+	for remaining, want := range map[time.Duration]string{
+		49 * time.Hour:               "还有 2 天 1 小时重置",
+		4*time.Hour + 22*time.Minute: "还有 4 小时 22 分钟重置",
+		30 * time.Second:             "不足 1 分钟重置",
+		-time.Second:                 "已到重置时间",
+	} {
+		reset := now.Add(remaining)
+		timestamp := float64(reset.Unix())
+		got := panelWindowFor(quotaWindow{Reset: &timestamp}, now)
+		if got.ResetCountdown != want || got.Reset != reset.Format("01-02 15:04") {
+			t.Errorf("%v: %+v", remaining, got)
+		}
+	}
+	if got := panelWindowFor(quotaWindow{}, now); got.ResetCountdown != "" || got.Reset != "" {
+		t.Errorf("无重置时间时不应显示倒计时：%+v", got)
 	}
 }
