@@ -55,20 +55,20 @@ type panelModel struct {
 	Notice        string          `json:"notice,omitempty"`
 	Installing    bool            `json:"installing"`
 
-	LocalRecovery   bool           `json:"local_recovery"`
-	PortableSummary bool           `json:"portable_summary"`
-	GatewayRunning  bool           `json:"gateway_running"`
-	Weighted        bool           `json:"weighted"`
-	Routes          []routeEntry   `json:"routes,omitempty"`
-	SwitchMessage   string         `json:"switch_message"`
-	AccountBusy     bool           `json:"account_busy,omitempty"`
-	Active          string         `json:"active,omitempty"`
-	Updating        bool           `json:"updating,omitempty"`
-	Updated         string         `json:"updated,omitempty"`
-	HasError        bool           `json:"has_error,omitempty"`
-	Accounts        []panelAccount `json:"accounts"`
-	Additions       []menuEntry    `json:"additions"`
-	Settings        []menuEntry    `json:"settings"`
+	CompressionMode  string         `json:"compression_mode"`
+	CompressionModel string         `json:"compression_model"`
+	GatewayRunning   bool           `json:"gateway_running"`
+	Weighted         bool           `json:"weighted"`
+	Routes           []routeEntry   `json:"routes,omitempty"`
+	SwitchMessage    string         `json:"switch_message"`
+	AccountBusy      bool           `json:"account_busy,omitempty"`
+	Active           string         `json:"active,omitempty"`
+	Updating         bool           `json:"updating,omitempty"`
+	Updated          string         `json:"updated,omitempty"`
+	HasError         bool           `json:"has_error,omitempty"`
+	Accounts         []panelAccount `json:"accounts"`
+	Additions        []menuEntry    `json:"additions"`
+	Settings         []menuEntry    `json:"settings"`
 }
 
 func panelWindowFor(window quotaWindow, now time.Time) panelWindow {
@@ -189,21 +189,23 @@ func (c *menuController) panelModelLocked(selected string, additions, settings [
 	panel := panelModel{
 		Takeover: c.takeover, Stats: c.routeStatsLocked(), Preferences: c.preferences, Notice: c.notice, Installing: c.gateway.installing,
 		Address: "http://" + gatewayAddress + "/v1", RoundRobin: c.gateway.settings.RoundRobin,
-		Weighted:        c.gateway.settings.Weighted,
-		LocalRecovery:   c.gateway.settings.LocalRecovery,
-		PortableSummary: c.gateway.settings.PortableSummary,
-		GatewayRunning:  c.gateway.server != nil,
-		Routes:          c.gateway.routes, SwitchMessage: c.switchMessage(),
+		Weighted:         c.gateway.settings.Weighted,
+		CompressionMode:  c.gateway.settings.compressionMode(),
+		CompressionModel: c.gateway.settings.CompressionModel,
+		GatewayRunning:   c.gateway.server != nil,
+		Routes:           c.gateway.routes, SwitchMessage: c.switchMessage(),
 		AccountBusy: c.mutating || c.loginCancel != nil, Updating: c.refreshing || c.mutating, HasError: c.refreshError != nil,
 		Additions: additions, Settings: settings, Accounts: make([]panelAccount, 0, len(c.profiles)),
 	}
 	if c.gateway.problem != nil {
 		panel.GatewayError = c.gateway.problem.Error()
+	} else if c.portQueue != nil && c.portQueue.warning.Load() {
+		panel.GatewayError = "部分会话尚未转换，请保持 Tide 接管，关闭相关会话后将自动重试"
 	}
 	if c.gateway.server != nil {
 		if gateway, ok := c.gateway.server.Handler.(*modelGateway); ok {
 			panel.Available = gateway.availableCount(c.gatewayAccountsLocked())
-			if panel.LocalRecovery && gateway.historyWarning.Load() && panel.GatewayError == "" {
+			if panel.CompressionMode != "native" && gateway.historyWarning.Load() && panel.GatewayError == "" {
 				panel.GatewayError = "本地历史索引更新失败，恢复时将重新查找"
 			}
 		}

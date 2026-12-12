@@ -35,7 +35,12 @@ func TestLocalRecoveryThroughNativeGateway(t *testing.T) {
 		fmt.Fprint(w, summaryStream)
 	})
 	enabled := true
-	g.localEnabled = func() bool { return enabled }
+	g.compression = func() (string, string) {
+		if enabled {
+			return "smart", ""
+		}
+		return "native", ""
+	}
 	home := filepath.Dir(g.nativeAuthFile)
 	save := func(name, data string) {
 		path := makeHistoryPath(t, home, "12", historyTestPrefix+name+".jsonl.zst")
@@ -78,7 +83,7 @@ func TestLocalRollback(t *testing.T) {
 
 func TestLocalCompactBudget(t *testing.T) {
 	g := newNativeGateway(t, func(http.ResponseWriter, *http.Request) { t.Error("额外调用上游") })
-	g.localEnabled = func() bool { return true }
+	g.compression = func() (string, string) { return "local", "" }
 	body := `{"model":"gpt-6","input":[` + strings.Repeat(`{"role":"user","content":"`+strings.Repeat("x", 60000)+`"},`, 12) + `{"role":"user","content":"当前目标"}]}`
 	w := nativeCall(g, "POST", "/responses/compact", strings.NewReader(body), nil)
 	if w.Code != 200 || w.Body.Len() > 50<<10 || !strings.Contains(w.Body.String(), "当前目标") {
@@ -88,7 +93,7 @@ func TestLocalCompactBudget(t *testing.T) {
 
 func TestLocalRecoveryRechecksAppend(t *testing.T) {
 	g := newNativeGateway(t, func(http.ResponseWriter, *http.Request) { t.Error("不应转发") })
-	g.localEnabled = func() bool { return true }
+	g.compression = func() (string, string) { return "local", "" }
 	path := makeHistoryPath(t, filepath.Dir(g.nativeAuthFile), "12", historyTestPrefix+historyTestA+".jsonl")
 	if err := os.WriteFile(path, []byte(sampleRollout), 0600); err != nil {
 		t.Fatal(err)
@@ -122,7 +127,7 @@ func TestLocalRecoveryRechecksAppend(t *testing.T) {
 
 func TestLocalRecoveryConflictingVolumes(t *testing.T) {
 	g := newNativeGateway(t, func(http.ResponseWriter, *http.Request) { t.Error("重复压缩点不应转发") })
-	g.localEnabled = func() bool { return true }
+	g.compression = func() (string, string) { return "local", "" }
 	for _, id := range []string{historyTestA, historyTestA + "_" + historyTestB} {
 		path := makeHistoryPath(t, filepath.Dir(g.nativeAuthFile), "12", historyTestPrefix+id+".jsonl")
 		if err := os.WriteFile(path, []byte(sampleRollout), 0600); err != nil {

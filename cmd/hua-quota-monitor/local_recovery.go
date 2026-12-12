@@ -28,7 +28,8 @@ func recoveryError(w http.ResponseWriter, err error) {
 }
 
 func (g *modelGateway) canRecover() bool {
-	return g.localEnabled != nil && g.localEnabled() && g.nativeAuthFile != ""
+	mode, _ := g.compressionSettings()
+	return mode != "native" && g.nativeAuthFile != ""
 }
 
 // 索引只保留路径。退出或断开时无需改写 Codex 的会话，原生压缩记录始终保留。
@@ -230,19 +231,4 @@ func excerptAtCheckpoint(ctx context.Context, src io.Reader, id, seal string) (j
 		return nil, errors.New("历史记录超出读取上限")
 	}
 	return matched, lines.Err()
-}
-
-func serveLocalCompact(w http.ResponseWriter, body []byte, trace *routeEntry) bool {
-	data, err := localCompactResponse(body)
-	if err != nil {
-		return false
-	}
-	trace.Strategy = "本地摘录压缩"
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	if _, err = w.Write(data); err != nil {
-		trace.interrupted = true
-	}
-	return true
 }

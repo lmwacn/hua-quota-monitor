@@ -40,6 +40,7 @@ type menuModel struct {
 type reloadError struct{ error }
 
 type menuController struct {
+	portQueue    *rolloutQueue
 	takeover     connectionState
 	reload       *desktopReload
 	preferences  preferences
@@ -158,6 +159,8 @@ func run() error {
 	if bootstrapErr != nil {
 		displayMessage("无法添加当前账号", bootstrapErr.Error())
 	}
+	controller.portQueue = &rolloutQueue{home: filepath.Dir(store.canonical), root: store.root}
+	go controller.portQueue.maintain()
 	controller.loadGateway()
 	go controller.changeConnection("resume")
 	go controller.poll(max(60*time.Second, *interval))
@@ -687,7 +690,7 @@ func handleMenuAction(value string) {
 		go c.checkForUpdate(name)
 		return
 	}
-	if operation == "reorder" {
+	if operation == "reorder" || operation == "gateway-compression" || operation == "gateway-compression-model" {
 		argument, name = name, ""
 	}
 	c.mu.Lock()
@@ -727,7 +730,7 @@ func handleMenuAction(value string) {
 				displayMessage("Codex 接管", err.Error())
 			}
 		}()
-	case "automatic", "round-robin", "reorder", "weight-up", "weight-down", "weighted", "gateway-recovery", "gateway-summary", "gateway-mask", "privacy-off", "privacy-astrlink", "privacy-privacy-filter", "gateway-account", "gateway-profile":
+	case "automatic", "round-robin", "reorder", "weight-up", "weight-down", "weighted", "gateway-compression", "gateway-compression-model", "gateway-mask", "privacy-off", "privacy-astrlink", "privacy-privacy-filter", "gateway-account", "gateway-profile":
 		if err := c.gatewayAction(operation, item, argument); err != nil {
 			displayMessage("本地网关", err.Error())
 		}

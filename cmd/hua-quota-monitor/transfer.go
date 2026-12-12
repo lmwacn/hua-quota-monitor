@@ -4,14 +4,11 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
-	"time"
 )
 
 func hasOtherReferences(body []byte) bool {
@@ -35,13 +32,16 @@ func hasOtherReferences(body []byte) bool {
 	return err != nil || bound
 }
 
-func (g *modelGateway) canSummarize() bool {
-	return g.summaryEnabled != nil && g.summaryEnabled()
+func (g *modelGateway) compressionSettings() (string, string) {
+	if g.compression != nil {
+		return g.compression()
+	}
+	return "smart", ""
 }
 
 // 摘要也是用户数据。取用时再按当前规则检查，避免绕过后来开启的脱敏选项。
 func (g *modelGateway) restoreSummary(r *http.Request, body []byte, mask textMask, trace *routeEntry, remainingRefs *bool) ([]byte, bool, error) {
-	if !mayHaveCheckpoint(body) || (!g.canSummarize() && !g.canRecover()) {
+	if !mayHaveCheckpoint(body) || !g.canRecover() {
 		return body, false, nil
 	}
 	var doc map[string]json.RawMessage
@@ -58,11 +58,10 @@ func (g *modelGateway) restoreSummary(r *http.Request, body []byte, mask textMas
 		}
 		var msg []byte
 		var err error
-		if g.canSummarize() {
-			msg, err = g.readSummary(cp.Sealed)
-			if err != nil {
-				return body, false, err
-			}
+		// 旧版已生成的加密缓存仍能续接，不再另发生成请求。
+		msg, err = g.readSummary(cp.Sealed)
+		if err != nil {
+			return body, false, err
 		}
 		if msg == nil && g.canRecover() && len(sealedCheckpoints(body)) == 1 {
 			msg, err = g.recoverMessage(r, cp.Sealed)
@@ -159,103 +158,6 @@ func checkpointResult(seals []string) []byte {
 	return data
 }
 
-// 流式原生压缩必须把原始密文交给 Codex，确保退出网关后仍可直连。
-// 单独让生成它的账号提取文本摘要，不发送其他会话内容或再次执行工具。
-func (g *modelGateway) backupSummary(parent *http.Request, a routeAccount, seal, model string) {
-	if model == "" || !g.canSummarize() {
-		return
-	}
-	if cached, err := g.readSummary(seal); err != nil || cached != nil {
-		return
-	}
-	select {
-	case g.slots <- struct{}{}:
-	default:
-		return
-	}
-	if g.stopping.Load() {
-		<-g.slots
-		return
-	}
-	key := g.checkpointHash(seal)
-	g.mu.Lock()
-	if g.summaryJobs == nil {
-		g.summaryJobs = make(map[string]time.Time)
-	}
-	now := time.Now()
-	for k, until := range g.summaryJobs {
-		if !until.After(now) {
-			delete(g.summaryJobs, k)
-		}
-	}
-	if _, ok := g.summaryJobs[key]; ok {
-		g.mu.Unlock()
-		<-g.slots
-		return
-	}
-	// 含九十秒超时的在途任务和刚失败的任务，避免每个请求重复消耗额度。
-	g.summaryJobs[key] = now.Add(10 * time.Minute)
-	g.mu.Unlock()
-	headers := parent.Header.Clone()
-	go func() {
-		defer func() { <-g.slots }()
-		start := time.Now()
-		trace := routeEntry{ID: routeSequence.Add(1), Time: start.Format("15:04:05"), Model: model, Strategy: "生成跨账号摘要", Privacy: "仅提交原生摘要", Status: "处理中", Accounts: []string{a.Label}}
-		if a.Label == "" {
-			trace.Accounts[0] = a.Name
-		}
-		trace.Code = 502
-		trace.Failure = "未能生成跨账号摘要，原生摘要仍可用"
-		defer func() {
-			trace.elapsed = time.Since(start)
-			trace.Duration = formatRouteDuration(trace.elapsed)
-			trace.Status = fmt.Sprintf("HTTP %d · %s", trace.Code, trace.Duration)
-			g.notifyRoute(trace)
-		}()
-		if !g.canSummarize() || !g.stillEligible(a.ID) {
-			trace.Failure = "摘要任务已取消"
-			return
-		}
-		g.notifyRoute(trace)
-		input, _ := json.Marshal(object{"model": model, "input": []checkpointItem{{Type: "compaction", Sealed: seal}}})
-		body, err := portableSummaryRequest(input)
-		if err != nil {
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.upstream, bytes.NewReader(body))
-		if err != nil {
-			return
-		}
-		req.Header = headers
-		req.Header.Del("Session_id")
-		resp, err := g.client.Do(req)
-		if err != nil {
-			return
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != 200 {
-			trace.Code = resp.StatusCode
-			return
-		}
-		data, err := portableSummaryResponse(resp.Body, body, &trace)
-		if err != nil {
-			return
-		}
-		var doc struct{ Output []json.RawMessage }
-		if json.Unmarshal(data, &doc) != nil || len(doc.Output) != 1 {
-			return
-		}
-		if !g.canSummarize() || g.saveSummary(seal, a.ID, doc.Output[0]) != nil {
-			trace.Failure = "跨账号摘要未保存"
-			return
-		}
-		trace.Code = 200
-		trace.Failure = ""
-	}()
-}
-
 func (g *modelGateway) stillEligible(id string) bool {
 	for _, candidate := range g.accounts() {
 		if candidate.ID == id {
@@ -265,7 +167,7 @@ func (g *modelGateway) stillEligible(id string) bool {
 	return false
 }
 
-func (g *modelGateway) trackCheckpoint(req *http.Request, body []byte, events *responseEvents, a routeAccount, trace *routeEntry) {
+func (g *modelGateway) trackCheckpoint(body []byte, events *responseEvents, a routeAccount, trace *routeEntry) {
 	seals := sealedOutputs(events.response)
 	if len(seals) == 0 {
 		seals = events.seals
@@ -276,7 +178,6 @@ func (g *modelGateway) trackCheckpoint(req *http.Request, body []byte, events *r
 			return
 		}
 		trace.Strategy += " · 原生压缩"
-		g.backupSummary(req, a, seals[len(seals)-1], trace.Model)
 		return
 	}
 	old := sealedCheckpoints(body)
@@ -294,5 +195,4 @@ func (g *modelGateway) trackCheckpoint(req *http.Request, body []byte, events *r
 			return
 		}
 	}
-	g.backupSummary(req, a, old[0], trace.Model)
 }

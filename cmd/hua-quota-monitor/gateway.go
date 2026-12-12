@@ -33,10 +33,11 @@ type routeAccount struct {
 var errPrivacyModel = errors.New("本地隐私模型未就绪或推理失败，请检查模型安装；请求尚未发送")
 
 type modelGateway struct {
+	portQueue                     *rolloutQueue
 	snapshot                      historySnapshot
 	historyWarning                atomic.Bool
 	history                       historyIndex
-	localEnabled                  func() bool
+	compression                   func() (string, string)
 	localReads                    sync.Mutex
 	nativeAuthFile                string
 	nativeEnabled                 func() bool
@@ -55,8 +56,6 @@ type modelGateway struct {
 	mu             sync.Mutex
 	sessions       map[string]gatewayRoute
 	checkpoints    checkpointStore
-	summaryJobs    map[string]time.Time
-	summaryEnabled func() bool
 	persistMu      sync.Mutex
 	sessionFile    string
 	cooldown       map[string]time.Time
@@ -166,6 +165,13 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.automatic != nil && g.automatic() {
 		mask = automaticMask{words}
 	}
+	if native {
+		raw, err = expandHandoff(raw)
+		if err != nil {
+			gatewayError(w, 400, err.Error())
+			return
+		}
+	}
 	body, session, bound, err := g.prepare(r, raw, mask, &trace)
 	if r.Context().Err() != nil {
 		return
@@ -179,21 +185,42 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		gatewayError(w, 400, err.Error())
 		return
 	}
-	compact := strings.HasSuffix(r.URL.Path, "/responses/compact")
-	portable := native && compact && g.canSummarize()
-	if native && compact && g.canRecover() && !portable && serveLocalCompact(w, body, &trace) {
-		return
-	}
-	if compact {
-		if portable {
-			body, err = portableSummaryRequest(body)
-		} else {
-			body, err = compactRequest(body)
-		}
+	unary := strings.HasSuffix(r.URL.Path, "/responses/compact")
+	mode, model := g.compressionSettings()
+	portable := false
+	if native && mode != "native" {
+		var trigger bool
+		body, trigger, err = withoutCompactTrigger(body)
 		if err != nil {
 			gatewayError(w, 400, err.Error())
 			return
 		}
+		portable = unary || trigger
+	}
+	if portable {
+		if mode == "local" {
+			if bound && mayHaveCheckpoint(body) {
+				body, _, err = g.restoreSummary(r, body, mask, &trace, nil)
+				if err != nil {
+					recoveryError(w, err)
+					return
+				}
+			}
+			if !g.serveLocalCompact(w, r, body, &trace) {
+				gatewayError(w, 409, "缺少可摘录的对话或存在原账号专属引用，请改用智能或原生压缩")
+			}
+			return
+		}
+		body, err = portableSummaryRequest(body, model)
+		if model != "" {
+			trace.Model = routeModel(model)
+		}
+	} else if unary {
+		body, err = compactRequest(body)
+	}
+	if err != nil {
+		gatewayError(w, 400, err.Error())
+		return
 	}
 	if session != "" {
 		bucket := &g.turns[sha256.Sum256([]byte(session))[0]%64]
@@ -443,7 +470,7 @@ func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []by
 			trace.Strategy += " → " + strategy
 		}
 		if a.ID == "" {
-			if portable && g.canRecover() && serveLocalCompact(w, body, trace) {
+			if portable && g.canRecover() && g.serveLocalCompact(w, r, body, trace) {
 				return
 			}
 			if bound {
@@ -506,6 +533,9 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 	g.notifyRoute(*trace)
 	response, err := g.client.Do(req)
 	if err != nil {
+		if portable && g.serveLocalCompact(w, r, body, trace) {
+			return false
+		}
 		gatewayError(w, 502, "模型连接失败，请稍后重试")
 		return false
 	}
@@ -536,6 +566,9 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 		g.backoff(a.ID, time.Minute)
 		return true
 	}
+	if portable && response.StatusCode >= 400 && response.StatusCode != 429 && g.serveLocalCompact(w, r, body, trace) {
+		return false
+	}
 	if response.StatusCode == 429 {
 		// 仅额度耗尽允许换账号；一般频率限制按上游指示返回。
 		data, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
@@ -555,13 +588,16 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 				delay = time.Minute
 			}
 			g.backoff(a.ID, delay)
+			if portable && g.serveLocalCompact(w, r, body, trace) {
+				return false
+			}
 			return true
+		}
+		if portable && g.serveLocalCompact(w, r, body, trace) {
+			return false
 		}
 		w.Header().Set("Retry-After", response.Header.Get("Retry-After"))
 		gatewayError(w, 429, "上游暂时限流，请稍后重试")
-		return false
-	}
-	if portable && response.StatusCode >= 500 && g.canRecover() && serveLocalCompact(w, body, trace) {
 		return false
 	}
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
@@ -569,7 +605,7 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 		return false
 	}
 	success := response.StatusCode >= 200 && response.StatusCode < 300
-	compact := strings.HasSuffix(r.URL.Path, "/responses/compact")
+	compact := portable || strings.HasSuffix(r.URL.Path, "/responses/compact")
 	if compact && success {
 		decode := compactResponse
 		if portable {
@@ -577,17 +613,32 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 		}
 		result, err := decode(response.Body, body, trace)
 		if err != nil {
-			if portable && g.canRecover() && r.Context().Err() == nil && serveLocalCompact(w, body, trace) {
+			if portable && g.canRecover() && r.Context().Err() == nil && g.serveLocalCompact(w, r, body, trace) {
 				return false
 			}
 			gatewayError(w, 502, "上游未返回完整的压缩结果")
 			return false
 		}
+		if portable && streamCompact(r) {
+			result, err = compactEvents(result)
+			if err != nil {
+				if g.serveLocalCompact(w, r, body, trace) {
+					return false
+				}
+				gatewayError(w, 502, "压缩结果无效")
+				return false
+			}
+			if err := g.portQueue.mark(r); err != nil {
+				trace.Strategy += " · 未登记直连转换"
+			}
+			response.Header.Set("Content-Type", "text/event-stream")
+		} else {
+			response.Header.Set("Content-Type", "application/json")
+		}
 		if native && !portable && g.rememberCheckpoints(result, a.ID) != nil {
 			trace.Strategy += " · 摘要归属保存失败"
 		}
 		response.Body = io.NopCloser(bytes.NewReader(result))
-		response.Header.Set("Content-Type", "application/json")
 	}
 	w.Header().Set("Content-Type", response.Header.Get("Content-Type"))
 	w.Header().Set("Cache-Control", "no-store")
@@ -628,7 +679,7 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 		} else {
 			trace.Tokens = events.tokens()
 			if native {
-				g.trackCheckpoint(req, body, &events, a, trace)
+				g.trackCheckpoint(body, &events, a, trace)
 			}
 			if g.verified != nil && native {
 				g.verified()

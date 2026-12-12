@@ -115,7 +115,7 @@
     popup.setAttribute("role", "dialog");
     popup.setAttribute("aria-label", title);
     position();
-    popup.querySelector("button:enabled,summary")?.focus({preventScroll:true});
+    popup.querySelector("input:enabled,button:enabled,summary")?.focus({preventScroll:true});
   }
   function menu(trigger, entries) {
     const contents = document.createDocumentFragment();
@@ -158,7 +158,7 @@
       else send("close");
       e.preventDefault();
     } else if (anchor && e.key === "Tab") {
-      const items = Array.from(popup.querySelectorAll("button:enabled,summary"));
+      const items = Array.from(popup.querySelectorAll("input:enabled,button:enabled,summary"));
       items[(items.indexOf(document.activeElement) + (e.shiftKey ? -1 : 1) + items.length) % items.length]?.focus();
       e.preventDefault();
     }
@@ -361,6 +361,58 @@
     }
     return item;
   }
+  function editCompressionModel(trigger) {
+    const box = el("div","dialog"), input = el("input");
+    input.value = panel.compression_model || "";
+    input.placeholder = "跟随当前模型";
+    input.setAttribute("aria-label","压缩模型 ID");
+    input.spellcheck = false;
+    input.autocomplete = "off";
+    input.style.cssText = "width:100%;padding:6px 8px;background:var(--pale);margin-bottom:10px";
+    const save = () => {
+      const name = input.value.trim();
+      dismiss();
+      send("gateway-compression-model:"+(name || "follow"));
+    };
+    input.onkeydown = e => {if (e.key==="Enter" && !e.isComposing) save();};
+    box.append(el("h3","","压缩模型"),el("p","","输入模型 ID，仅用于智能压缩。留空则跟随当前模型。"),
+      input,row(button("取消","",dismiss),button("保存","primary",save)));
+    openPopup(trigger,box,"压缩模型");
+    input.select();
+  }
+
+  function compressionCard(busy) {
+    const card = el("section","card"), head = row(el("h2","","上下文管理"));
+    head.classList.add("split");
+    const index = ["smart","native","local"].indexOf(panel.compression_mode || "smart");
+    if (index===0) {
+      const name = panel.compression_model || "跟随当前模型";
+      const edit = describe(button(name+" ›","link truncate",editCompressionModel,busy),"压缩模型，"+name);
+      edit.style.maxWidth = "65%";
+      edit.dataset.action = "compression-model";
+      head.append(edit);
+    }
+    const modes = el("div","segments strategy");
+    modes.style.setProperty("--index",index);
+    modes.setAttribute("role","group");
+    modes.setAttribute("aria-label","上下文压缩方式");
+    modes.setAttribute("aria-describedby","compression-hint");
+    ["smart","native","local"].forEach((mode,i) => {
+      const control = button(["智能压缩","原生压缩","本地压缩"][i],"","gateway-compression:"+mode,busy);
+      control.setAttribute("aria-pressed",i===index);
+      modes.append(control);
+    });
+    const shared = "恢复旧会话时可将本机摘录发给参与账号。会话关闭后自动转换，转换前需通过 Tide 续接。";
+    const hint = el("p","description muted",[
+      "调用一次模型，失败时改用本地摘录。"+shared,
+      "由 Codex 原生压缩。加密摘要可能只能由原账号续接。",
+      "仅在本机摘录，不调用模型压缩。"+shared
+    ][index]);
+    hint.id = "compression-hint";
+    card.append(head,modes,hint);
+    return card;
+  }
+
   function routes() {
     const running = panel.gateway_running, c = panel.takeover || {};
     const gateway = el("section","card");
@@ -388,30 +440,7 @@
       toggle("接管 Codex",c.managed,c.managed?"takeover-off":"takeover-on",c.busy || (!c.managed && (!running || !panel.available)))),
       el("p","description muted",c.problem || c.reload_hint || c.failure || hint));
     if (c.retry_reload && !c.problem) take.append(describe(button("重试","link","takeover-retry",c.busy),"重试连接 Codex 后台"));
-    function addOption(title,detail,hintText,id,operation,enabled) {
-      const label = el("div");
-      const hint = el("p","muted",hintText);
-      hint.id = id;
-      const titleRow = row(el("h2","",title));
-      const control = toggle(title,enabled,operation,c.busy);
-      if (detail) {
-        const note = el("span","muted",detail);
-        note.id = id+"-detail";
-        titleRow.append(note);
-        control.setAttribute("aria-describedby",id+" "+note.id);
-      } else {
-        control.setAttribute("aria-describedby",id);
-      }
-      label.append(titleRow,hint);
-      const option = row(label,control);
-      option.classList.add("routing","split");
-      take.append(option);
-    }
-    addOption("跨账号摘要",null,"原生压缩时额外生成一份摘要，会消耗额度",
-      "summary-cost","gateway-summary",panel.portable_summary);
-    addOption("本地历史恢复","不额外调用模型","将本机可见对话摘要随请求发给参与账号",
-      "recovery-hint","gateway-recovery",panel.local_recovery);
-    main.append(gateway,take);
+    main.append(gateway,take,compressionCard(c.busy));
     const stats = panel.stats || {}, t = stats.tokens || {};
     const numbers = el("div","stats");
     const values = [stats.count??0,stats.success,stats.average,t.samples?t.input:null,t.samples?t.output:null,t.speed];

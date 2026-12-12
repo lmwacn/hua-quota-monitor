@@ -15,7 +15,7 @@ func TestPortableSummaryRoundTrip(t *testing.T) {
 	const finish = `data: {"type":"response.completed","response":{"id":"resp_a","status":"completed","usage":{"input_tokens":42,"output_tokens":8},"created_at":59,"output":[%s]}}`
 	old, _ := json.Marshal(codexSummaryPrefix + "\n之前的摘要")
 	input := `{"model":"test","tools":[{"type":"function","name":"run"}],"tool_choice":"required","parallel_tool_calls":true,"text":{"format":{"type":"json_object"}},"instructions":"continue work","input":[{"role":"user","content":` + string(old) + `},{"type":"message","role":"user","id":"msg_1","encrypted_content":"seal","content":[{"type":"input_text","text":"[REDACTED]"}]},{"type":"function_call_output","output":"tool response"},{"role":"user","content":"继续"}]}`
-	body, err := portableSummaryRequest([]byte(input))
+	body, err := portableSummaryRequest([]byte(input), "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -70,7 +70,7 @@ func TestLocalExcerptBounded(t *testing.T) {
 }
 
 func TestLocalCompactResponse(t *testing.T) {
-	b, err := portableSummaryRequest([]byte(`{"input":[{"role":"user","content":"第一条"},{"type":"reasoning","encrypted_content":"opaque"},{"role":"assistant","content":"已执行"},{"role":"user","content":"最后要求"}]}`))
+	b, err := portableSummaryRequest([]byte(`{"input":[{"role":"user","content":"第一条"},{"type":"reasoning","encrypted_content":"opaque"},{"role":"assistant","content":"已执行"},{"role":"user","content":"最后要求"}]}`), "")
 	if err != nil {
 		t.Fatal(err)
 	}

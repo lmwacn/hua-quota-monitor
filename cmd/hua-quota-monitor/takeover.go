@@ -197,6 +197,9 @@ func (c *menuController) changeConnection(op string) error {
 		c.takeover.Busy = true
 		c.renderLocked()
 		c.mu.Unlock()
+		if action == "restore" {
+			c.portQueue.run(3*time.Second, true)
+		}
 		binary, err := desktopCLI()
 		var managed bool
 		if err == nil {

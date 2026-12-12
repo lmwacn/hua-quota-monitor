@@ -14,7 +14,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,16 +21,16 @@ import (
 )
 
 type gatewaySettings struct {
-	LocalRecovery   bool           `json:"local_recovery,omitempty"`
-	RoundRobin      bool           `json:"round_robin,omitempty"`
-	DisplayOrder    []string       `json:"display_order,omitempty"`
-	Weighted        bool           `json:"weighted,omitempty"`
-	Weights         map[string]int `json:"weights,omitempty"`
-	Model           string         `json:"privacy_model,omitempty"`
-	PortableSummary bool           `json:"portable_summary,omitempty"`
-	Automatic       bool           `json:"automatic_mask"`
-	Enabled         bool           `json:"enabled"`
-	Accounts        []string       `json:"accounts"`
+	CompressionMode  string         `json:"compression_mode"`
+	CompressionModel string         `json:"compression_model,omitempty"`
+	RoundRobin       bool           `json:"round_robin,omitempty"`
+	DisplayOrder     []string       `json:"display_order,omitempty"`
+	Weighted         bool           `json:"weighted,omitempty"`
+	Weights          map[string]int `json:"weights,omitempty"`
+	Model            string         `json:"privacy_model,omitempty"`
+	Automatic        bool           `json:"automatic_mask"`
+	Enabled          bool           `json:"enabled"`
+	Accounts         []string       `json:"accounts"`
 }
 
 type gatewayService struct {
@@ -93,24 +92,56 @@ func (c *menuController) ensureGatewayFiles() (string, error) {
 	return token, nil
 }
 
+func (s gatewaySettings) compressionMode() string {
+	if s.CompressionMode == "" {
+		return "smart"
+	}
+	return s.CompressionMode
+}
+
+func (s gatewaySettings) checkCompression() error {
+	switch s.CompressionMode {
+	case "smart", "native", "local":
+	default:
+		return errors.New("未知的上下文压缩模式")
+	}
+	if name := s.CompressionModel; name != "" && (name == "follow" || routeModel(name) == "" || strings.ContainsAny(name[:1], "-_./:")) {
+		return errors.New("压缩模型标识须以字母或数字开头，限 96 个字符，仅支持英文字母、数字和 - _ . / :")
+	}
+	return nil
+}
+
 func (c *menuController) loadGateway() {
 	raw, err := readRegular(c.gatewayFile("gateway.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return
 	}
-	var settings *gatewaySettings
+	var settings *struct {
+		gatewaySettings
+		LocalRecovery   bool `json:"local_recovery"`
+		PortableSummary bool `json:"portable_summary"`
+	}
 	if err == nil {
 		err = json.Unmarshal(raw, &settings)
-		if err == nil && settings == nil {
-			err = errors.New("配置为空")
+	}
+	if err == nil && settings == nil {
+		err = errors.New("配置为空")
+	}
+	if err == nil {
+		// 旧版本只开启本地恢复时，保留不调用模型生成摘要的选择。
+		if settings.CompressionMode == "" && settings.LocalRecovery && !settings.PortableSummary {
+			settings.CompressionMode = "local"
+		} else {
+			settings.CompressionMode = settings.compressionMode()
 		}
+		err = settings.checkCompression()
 	}
 	if err != nil {
 		c.gateway.loadErr = fmt.Errorf("无法读取 gateway.json，请修复后重启 Tide：%w", err)
 		c.gateway.problem = c.gateway.loadErr
 		return
 	}
-	c.gateway.settings = *settings
+	c.gateway.settings = settings.gatewaySettings
 	if c.gateway.settings.Enabled {
 		err = c.listenGateway()
 	}
@@ -139,15 +170,10 @@ func (c *menuController) listenGateway() error {
 		}, automatic: func() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.gateway.settings.Automatic }, wordFile: c.gatewayFile("gateway-words.txt"), accounts: c.gatewayAccounts, slots: make(chan struct{}, 8),
 		client:   &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		sessions: make(map[string]gatewayRoute), cooldown: make(map[string]time.Time), load: make(map[string]int)}
-	g.localEnabled = func() bool {
+	g.compression = func() (string, string) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		return c.gateway.settings.LocalRecovery
-	}
-	g.summaryEnabled = func() bool {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return c.gateway.settings.PortableSummary
+		return c.gateway.settings.compressionMode(), c.gateway.settings.CompressionModel
 	}
 	if err := g.loadCheckpoints(c.gatewayFile("gateway-checkpoints.json")); err != nil {
 		l.Close()
@@ -158,6 +184,7 @@ func (c *menuController) listenGateway() error {
 		return err
 	}
 	server := &http.Server{Handler: g, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: time.Minute, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10}
+	g.portQueue = c.portQueue
 	g.nativeAuthFile = c.store.canonical
 	g.nativeEnabled = func() bool {
 		c.mu.Lock()
@@ -297,6 +324,7 @@ func (c *menuController) gatewayActionLocked(op string, p profile, argument stri
 		return nil
 	}
 	next := c.gateway.settings
+	next.CompressionMode = next.compressionMode()
 	next.Accounts = slices.Clone(next.Accounts)
 	switch op {
 	case "reorder":
@@ -349,10 +377,22 @@ func (c *menuController) gatewayActionLocked(op string, p profile, argument stri
 		next.Model = name
 	case "privacy-off":
 		next.Model = ""
-	case "gateway-recovery":
-		next.LocalRecovery = !next.LocalRecovery
-	case "gateway-summary":
-		next.PortableSummary = !next.PortableSummary
+	case "gateway-compression":
+		next.CompressionMode = argument
+		if err := next.checkCompression(); err != nil {
+			return err
+		}
+	case "gateway-compression-model":
+		if argument == "" {
+			return errors.New("请填写压缩模型标识或选择跟随当前模型")
+		}
+		if argument == "follow" {
+			argument = ""
+		}
+		next.CompressionModel = argument
+		if err := next.checkCompression(); err != nil {
+			return err
+		}
 	case "gateway-mask":
 		next.Automatic = !next.Automatic
 	case "gateway-account":
