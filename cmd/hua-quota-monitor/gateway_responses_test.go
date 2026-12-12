@@ -1,4 +1,4 @@
-//go:build darwin && cgo
+//go:build (darwin && cgo) || windows
 
 package main
 
@@ -32,7 +32,7 @@ func TestManagedEventsAndCompaction(t *testing.T) {
 	}
 	callGateway(g, body, nil)
 	callGateway(g, body, managed)
-	if count != 1 {
+	if count != 0 {
 		t.Fatal(count)
 	}
 	for _, data := range []string{"", complete[:30], complete + "\ndata: {\"type\":\"response.failed\"}"} {
@@ -43,7 +43,7 @@ func TestManagedEventsAndCompaction(t *testing.T) {
 		}
 	}
 	g.stopping.Store(true)
-	if w := callGateway(g, body, managed); w.Code != 503 || count != 1 {
+	if w := callGateway(g, body, managed); w.Code != 503 || count != 0 {
 		t.Fatal("关闭中仍在转发")
 	}
 }

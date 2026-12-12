@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -166,13 +167,29 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
 
 
 def cmd_widget(args: argparse.Namespace) -> int:
-    from src.windows_widget import run_widget
-    return run_widget(
-        auth_file=Path(args.auth_file).expanduser(),
-        base_url=args.base_url,
-        store_dir=Path(args.account_store).expanduser(),
-        interval=args.interval,
-    )
+    if sys.platform != "win32":
+        print("widget 模式仅支持 Windows。", file=sys.stderr)
+        return 2
+
+    root = Path(__file__).resolve().parent
+    executable = next((path for path in (root / "Tide.exe", root / "dist" / "Tide.exe") if path.is_file()), None)
+    if executable is None:
+        print("未找到 Tide.exe，请将 Windows 版解压到项目根目录或 dist 目录。", file=sys.stderr)
+        return 2
+
+    command = [
+        str(executable),
+        "--base-url", args.base_url,
+        "--account-store", str(Path(args.account_store).expanduser()),
+        "--interval", f"{args.interval}s",
+    ]
+    if args.auth_file is not None:
+        command.extend(["--auth-file", str(Path(args.auth_file).expanduser())])
+    try:
+        return subprocess.run(command, check=False).returncode
+    except OSError as exc:
+        print(f"启动 Tide 失败：{exc}", file=sys.stderr)
+        return 1
 
 
 def cmd_sync_projects(args: argparse.Namespace) -> int:
@@ -348,7 +365,7 @@ def build_parser() -> argparse.ArgumentParser:
     dashboard.set_defaults(func=cmd_dashboard)
 
     widget = subparsers.add_parser("widget", help="启动 Windows 托盘和额度悬浮条")
-    widget.add_argument("--auth-file", default=DEFAULT_CODEX_AUTH_FILE)
+    widget.add_argument("--auth-file", help="默认使用 Codex 登录目录中的 auth.json")
     widget.add_argument("--base-url", default="https://chatgpt.com")
     widget.add_argument("--account-store", default="~/.hua-quota")
     widget.add_argument("--interval", type=int, default=60)

@@ -1,4 +1,4 @@
-//go:build darwin && cgo
+//go:build (darwin && cgo) || windows
 
 package main
 
@@ -12,12 +12,10 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"os"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -40,6 +38,9 @@ type gatewayRoute struct {
 var errPrivacyModel = errors.New("本地隐私模型未就绪或推理失败，请检查模型安装；请求尚未发送")
 
 type modelGateway struct {
+	nativeAuthFile                string
+	nativeEnabled                 func() bool
+	nativeFailed                  func(int)
 	stopping                      atomic.Bool
 	verified                      func()
 	publish                       func(routeEntry)
@@ -68,11 +69,21 @@ func gatewayError(w http.ResponseWriter, status int, message string) {
 }
 
 func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Host != g.host || r.Header.Get("Origin") != "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+g.key)) != 1 {
+	if r.Host != g.host || len(r.Header.Values("Origin")) != 0 {
 		gatewayError(w, 403, "Tide 网关鉴权失败")
 		return
 	}
-	if (r.URL.Path != "/v1/responses" && r.URL.Path != "/v1/responses/compact") || r.URL.RawQuery != "" || r.Method != http.MethodPost {
+	native := strings.HasPrefix(r.URL.Path, nativePrefix+"/")
+	if native {
+		r = g.nativeRequest(w, r)
+		if r == nil {
+			return
+		}
+	} else if len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+g.key)) != 1 {
+		gatewayError(w, 403, "Tide 网关鉴权失败")
+		return
+	}
+	if !native && ((r.URL.Path != "/v1/responses" && r.URL.Path != "/v1/responses/compact") || r.URL.RawQuery != "" || r.Method != http.MethodPost) {
 		gatewayError(w, 404, "仅支持 POST /v1/responses 和 /v1/responses/compact")
 		return
 	}
@@ -90,9 +101,17 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			trace.Tokens = nil
 			trace.Status = "已中断 · " + trace.Duration
 		}
+		if native && (trace.Code < 200 || trace.Code >= 300 || trace.interrupted) {
+			code := trace.Code
+			if code < 300 {
+				code = 502
+			}
+			g.reportNativeFailure(code)
+		}
 		g.notifyRoute(trace)
 	}()
-	if enc := r.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
+	compressed := native && strings.EqualFold(r.Header.Get("Content-Encoding"), "zstd")
+	if enc := r.Header.Get("Content-Encoding"); !compressed && enc != "" && enc != "identity" {
 		gatewayError(w, 415, "请发送未压缩的 JSON 请求")
 		return
 	}
@@ -111,6 +130,13 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		gatewayError(w, 413, "请求读取失败或超过 16 MiB")
 		return
+	}
+	if compressed {
+		raw, err = unpackNativePayload(raw)
+		if err != nil {
+			gatewayError(w, 400, "Codex 压缩数据无效或解压后超过 16 MiB")
+			return
+		}
 	}
 	var meta struct{ Model string }
 	if json.Unmarshal(raw, &meta) == nil {
@@ -143,7 +169,7 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		gatewayError(w, 400, err.Error())
 		return
 	}
-	if r.URL.Path == "/v1/responses/compact" {
+	if strings.HasSuffix(r.URL.Path, "/responses/compact") {
 		body, err = compactRequest(body)
 		if err != nil {
 			gatewayError(w, 400, err.Error())
@@ -382,7 +408,7 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 		return false
 	}
 	success := response.StatusCode >= 200 && response.StatusCode < 300
-	compact := r.URL.Path == "/v1/responses/compact"
+	compact := strings.HasSuffix(r.URL.Path, "/responses/compact")
 	if compact && success {
 		result, err := compactResponse(response.Body, body, trace)
 		if err != nil {
@@ -433,9 +459,16 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 			break
 		}
 	}
-	if measure && !trace.interrupted && r.Context().Err() == nil && events.completed() {
+	if measure && !trace.interrupted && r.Context().Err() == nil {
+		native := strings.HasPrefix(r.URL.Path, nativePrefix+"/")
+		if !events.completed() {
+			if native {
+				trace.interrupted = true
+			}
+			return false
+		}
 		trace.Tokens = events.tokens()
-		if g.verified != nil && r.Header.Get("X-Tide-Source") == "managed" {
+		if g.verified != nil && native {
 			g.verified()
 		}
 	}
@@ -449,7 +482,7 @@ func (g *modelGateway) backoff(id string, delay time.Duration) {
 }
 
 func readGatewayWords(path string) (*strings.Replacer, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := openNoFollow(path)
 	if err != nil {
 		return nil, err
 	}

@@ -1,0 +1,35 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-package:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: 检查和测试 Windows 共享核心
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -timeout 5m ./...
+      - name: 打包 x64 和 ARM64
+        run: go run ./scripts/build-windows.go
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tide-Windows
+          path: dist/Tide-windows-*.zip
+          if-no-files-found: error

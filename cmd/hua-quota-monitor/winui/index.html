@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tide</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="row toolbar">
+    <h1>Tide</h1>
+    <input id="search" type="search" aria-label="搜索账号或套餐" placeholder="搜索账号或套餐" autocomplete="off" hidden>
+    <button id="status" class="row" title="查看网关与路由"></button>
+    <button id="refresh" class="icon" aria-label="刷新所有账号" title="刷新所有账号"></button>
+  </div>
+  <nav class="segments" aria-label="Tide 页面">
+    <button aria-current="page">账号</button><button>路由</button><button>设置</button>
+  </nav>
+</header>
+<main aria-label="账号"></main>
+<footer class="row">
+  <button id="primary" class="row"></button>
+  <span id="stamp" class="muted truncate"></span>
+  <button id="quit" class="row" aria-label="退出 Tide">退出</button>
+  <output id="notice" class="truncate" hidden></output>
+</footer>
+<div id="shade" hidden><section id="popup"></section></div>
+<script src="app.js"></script>
+</body>
+</html>

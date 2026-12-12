@@ -1,13 +1,6 @@
-//go:build darwin && cgo
+//go:build (darwin && cgo) || windows
 
 package main
-
-/*
-#cgo LDFLAGS: -framework AppKit
-#include <stdlib.h>
-#include "native.h"
-*/
-import "C"
 
 import (
 	"context"
@@ -19,16 +12,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
+
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"time"
-	"unsafe"
-
-	"github.com/lmwacn/codex-tide/assets"
 )
 
 type menuEntry struct {
@@ -46,6 +36,8 @@ type menuModel struct {
 	Items []menuEntry `json:"items"`
 	Panel panelModel  `json:"panel"`
 }
+
+type reloadError struct{ error }
 
 type menuController struct {
 	takeover     connectionState
@@ -91,14 +83,24 @@ func expandPath(path string) (string, error) {
 }
 
 func main() {
+	if handleGatewayCredential() {
+		return
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		if runtime.GOOS == "windows" {
+			displayMessage("Tide 启动失败", err.Error())
+		}
 		os.Exit(1)
 	}
 }
 
 func run() error {
-	canonical := flag.String("auth-file", "~/.codex/auth.json", "Codex 登录文件")
+	authPath := "~/.codex/auth.json"
+	if home := os.Getenv("CODEX_HOME"); home != "" {
+		authPath = filepath.Join(home, "auth.json")
+	}
+	canonical := flag.String("auth-file", authPath, "Codex 登录文件")
 	root := flag.String("account-store", "~/.hua-quota", "多账号凭据和额度历史目录")
 	base := flag.String("base-url", "https://chatgpt.com", "额度接口地址")
 	interval := flag.Duration("interval", 60*time.Second, "主账号刷新间隔，如 60s")
@@ -125,13 +127,16 @@ func run() error {
 	if err := protectDirectory(store.root); err != nil {
 		return err
 	}
+	if ok, err := acquireInstance(); err != nil || !ok {
+		return err
+	}
 	history := quotaDatabase(filepath.Join(storePath, "usage-history.sqlite3"))
 	if err := history.initialize(); err != nil {
 		return err
 	}
 	controller = &menuController{
 		services: menuServices{project: *project, auth: canonicalPath, store: storePath, base: *base, watch: *watch},
-		store:    store, results: make(map[string]quotaResult), showBalance: C.show_balance() != 0,
+		store:    store, results: make(map[string]quotaResult), showBalance: showBalance(),
 		quota: quotaClient{base: strings.TrimRight(*base, "/"), cache: history, http: &http.Client{
 			Timeout:       20 * time.Second,
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
@@ -153,13 +158,9 @@ func run() error {
 		displayMessage("无法添加当前账号", bootstrapErr.Error())
 	}
 	controller.loadGateway()
-	go controller.changeConnection("inspect")
+	go controller.changeConnection("resume")
 	go controller.poll(max(60*time.Second, *interval))
-	icon := C.CBytes(assets.MenubarIcon)
-	defer C.free(icon)
-	appIcon := C.CBytes(assets.AppIcon)
-	defer C.free(appIcon)
-	C.run_menu(icon, C.size_t(len(assets.MenubarIcon)), appIcon, C.size_t(len(assets.AppIcon)))
+	runNative()
 	return nil
 }
 
@@ -482,44 +483,8 @@ func (c *menuController) renderLocked() {
 	model.Panel = c.panelModelLocked(main, management, settings)
 	encoded, err := json.Marshal(model)
 	if err == nil {
-		withCString(string(encoded), func(value *C.char) { C.update_menu(value) })
+		updateNative(string(encoded))
 	}
-}
-
-func withCString(value string, call func(*C.char)) {
-	text := C.CString(value)
-	defer C.free(unsafe.Pointer(text))
-	call(text)
-}
-
-func takeCString(text *C.char) string {
-	if text == nil {
-		return ""
-	}
-	defer C.free(unsafe.Pointer(text))
-	return C.GoString(text)
-}
-
-func displayMessage(title, detail string) {
-	withCString(title, func(t *C.char) {
-		withCString(detail, func(d *C.char) { C.show_message(t, d) })
-	})
-}
-
-func confirm(title, detail string) bool {
-	var ok bool
-	withCString(title, func(t *C.char) {
-		withCString(detail, func(d *C.char) { ok = C.confirm_action(t, d) != 0 })
-	})
-	return ok
-}
-
-func ask(title, initial string) string {
-	var answer string
-	withCString(title, func(t *C.char) {
-		withCString(initial, func(d *C.char) { answer = takeCString(C.read_text(t, d)) })
-	})
-	return strings.TrimSpace(answer)
 }
 
 func (c *menuController) change(work func() error) {
@@ -547,47 +512,6 @@ func (c *menuController) change(work func() error) {
 		}
 		c.refresh(true)
 	}()
-}
-
-func (c *menuController) activate(name string) error {
-	var apps []desktopApp
-	if err := json.Unmarshal([]byte(takeCString(C.desktop_apps())), &apps); err != nil {
-		return errors.New("无法确认 ChatGPT 是否正在运行")
-	}
-	if c.services.watch {
-		if len(apps) > 1 {
-			return errors.New("请关闭多余的桌面实例后重试")
-		}
-		if _, err := c.services.request("ready"); err != nil {
-			return err
-		}
-		if len(apps) == 1 {
-			if C.quit_desktop_wait(C.int(apps[0].PID)) == 0 {
-				return errors.New("桌面客户端尚未退出，已取消切换")
-			}
-			defer C.open_desktop()
-		}
-		if _, err := c.services.request("sync"); err != nil {
-			return err
-		}
-		if len(apps) == 1 {
-			return c.store.change(name, "activate", "", nil)
-		}
-	}
-	switch len(apps) {
-	case 0:
-		if err := c.store.change(name, "activate", "", nil); err != nil {
-			return err
-		}
-		C.open_desktop()
-		return nil
-	case 1:
-		return activateInDesktop(c.store, name, apps[0], func() bool {
-			return C.confirm_restart_desktop_server() != 0
-		})
-	default:
-		return errors.New("检测到多个 ChatGPT 桌面进程，请关闭多余实例后重试")
-	}
 }
 
 func (c *menuController) addFromFile(path string) {
@@ -649,7 +573,7 @@ func (c *menuController) startLogin(label, target string, temporary bool) {
 			c.loginURL = address
 			c.renderLocked()
 			c.mu.Unlock()
-			withCString(address, func(text *C.char) { C.show_authorization_url(text) })
+			showAuthorizationURL(address)
 		})
 		c.mu.Lock()
 		c.loginCancel = nil
@@ -673,7 +597,7 @@ func (c *menuController) startLogin(label, target string, temporary bool) {
 				path := filepath.Join(dir, "auth.json")
 				err = writePrivate(path, data)
 				if err == nil {
-					withCString(path, func(text *C.char) { C.show_file(text) })
+					showFile(path)
 				} else {
 					os.RemoveAll(dir)
 				}
@@ -748,13 +672,15 @@ func (c *menuController) inspectSettings() {
 	}
 }
 
-//export quotaMenuAction
-func quotaMenuAction(value *C.char) {
+func handleMenuAction(value string) {
+	if nativeAction(value) {
+		return
+	}
 	c := controller
 	if c == nil {
 		return
 	}
-	operation, name, _ := strings.Cut(C.GoString(value), ":")
+	operation, name, _ := strings.Cut(value, ":")
 	var argument string
 	if operation == "check-release" {
 		go c.checkForUpdate(name)
@@ -808,7 +734,7 @@ func quotaMenuAction(value *C.char) {
 		go func() {
 			reply, err := c.services.request(operation)
 			if err == nil && operation == "dashboard" {
-				err = exec.Command("/usr/bin/open", reply.URL).Run()
+				err = openURL(reply.URL)
 			}
 			if err != nil {
 				displayMessage("操作未完成", err.Error())
@@ -825,17 +751,13 @@ func quotaMenuAction(value *C.char) {
 	case "balance":
 		c.mu.Lock()
 		c.showBalance = !c.showBalance
-		show := C.int(0)
-		if c.showBalance {
-			show = 1
-		}
-		C.save_balance(show)
+		saveBalance(c.showBalance)
 		c.renderLocked()
 		c.mu.Unlock()
 	case "add-current":
 		c.addFromFile(c.store.canonical)
 	case "import":
-		if path := takeCString(C.choose_auth_file()); path != "" {
+		if path := chooseAuthFile(); path != "" {
 			c.addFromFile(path)
 		}
 	case "select":
@@ -868,7 +790,7 @@ func quotaMenuAction(value *C.char) {
 			c.change(func() error { return c.activate(name) })
 		}
 	case "reveal":
-		withCString(item.Path, func(text *C.char) { C.show_file(text) })
+		showFile(item.Path)
 	case "reauthorize":
 		c.startLogin("", name, false)
 	case "login":
@@ -885,7 +807,7 @@ func quotaMenuAction(value *C.char) {
 		}
 		c.mu.Unlock()
 		if address != "" {
-			withCString(address, func(text *C.char) { C.show_authorization_url(text) })
+			showAuthorizationURL(address)
 		}
 	case "cancel-login":
 		c.mu.Lock()
@@ -894,13 +816,6 @@ func quotaMenuAction(value *C.char) {
 		}
 		c.mu.Unlock()
 	}
-}
-
-func (c *menuController) switchMessage() string {
-	if c.services.watch {
-		return "退出客户端，同步项目后重启。"
-	}
-	return "Codex 重连，保留当前窗口。"
 }
 
 func (c *menuController) quitLocked() {
@@ -912,6 +827,6 @@ func (c *menuController) quitLocked() {
 		if done != nil {
 			<-done
 		}
-		C.quit_menu()
+		quitNative()
 	}()
 }

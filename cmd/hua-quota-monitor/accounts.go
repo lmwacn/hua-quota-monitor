@@ -1,4 +1,4 @@
-//go:build darwin && cgo
+//go:build (darwin && cgo) || windows
 
 package main
 
@@ -8,12 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
-	"syscall"
 	"unicode"
 	"unicode/utf8"
 )
@@ -83,10 +83,10 @@ func protectDirectory(path string) error {
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() {
+	if !plainDirectory(info) {
 		return fmt.Errorf("目录路径无效：%s", path)
 	}
-	return os.Chmod(path, 0700)
+	return secureDirectory(path)
 }
 
 func readRegular(path string) ([]byte, error) {
@@ -97,7 +97,19 @@ func readRegular(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("路径必须是普通文件：%s", path)
 	}
-	return os.ReadFile(path)
+	file, err := openNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	actual, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !actual.Mode().IsRegular() || !os.SameFile(info, actual) {
+		return nil, fmt.Errorf("读取期间文件已变化：%s", path)
+	}
+	return io.ReadAll(file)
 }
 
 func writePrivate(path string, data []byte) error {
@@ -105,12 +117,17 @@ func writePrivate(path string, data []byte) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
+	if parent, err := os.Lstat(dir); err != nil {
+		return err
+	} else if !plainDirectory(parent) {
+		return fmt.Errorf("目录路径无效：%s", dir)
+	}
 	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
 		return fmt.Errorf("路径必须是普通文件：%s", path)
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	file, err := os.CreateTemp(dir, ".hua-quota-*")
+	file, err := createPrivateTemp(dir)
 	if err != nil {
 		return err
 	}
@@ -125,23 +142,15 @@ func writePrivate(path string, data []byte) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	if err := os.Rename(file.Name(), path); err != nil {
-		return err
-	}
-	parent, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer parent.Close()
-	return parent.Sync()
+	return replacePrivate(file.Name(), path)
 }
 
 func (s accountStore) authPath(alias string) (string, error) {
-	if !aliasPattern.MatchString(alias) {
+	if !aliasPattern.MatchString(alias) || !filepath.IsLocal(alias) {
 		return "", errors.New("账号标识只能由 1–64 个英文字母、数字、下划线和连字号组成，且必须以字母或数字开头")
 	}
 	dir := filepath.Join(s.root, "accounts", alias)
-	if info, err := os.Lstat(dir); err == nil && !info.IsDir() {
+	if info, err := os.Lstat(dir); err == nil && !plainDirectory(info) {
 		return "", errors.New("账号目录不是普通目录")
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
@@ -156,20 +165,11 @@ func (s accountStore) update(change func(*accountState, []profile) error, save b
 			return err
 		}
 	}
-	fd, err := syscall.Open(filepath.Join(s.root, ".lock"), syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
+	lock, err := lockStore(filepath.Join(s.root, ".lock"))
 	if err != nil {
 		return err
 	}
-	defer syscall.Close(fd)
-	for {
-		err = syscall.Flock(fd, syscall.LOCK_EX)
-		if err != syscall.EINTR {
-			break
-		}
-	}
-	if err != nil {
-		return err
-	}
+	defer lock.Close()
 	var state accountState
 	statePath := filepath.Join(s.root, "state.json")
 	data, err := readRegular(statePath)
@@ -321,7 +321,7 @@ func (s accountStore) add(name, label string, data []byte) error {
 			return err
 		}
 		for _, item := range profiles {
-			if item.Name == name {
+			if strings.EqualFold(item.Name, name) {
 				return errors.New("此账号标识已经存在")
 			}
 			if auth.ID != "" && item.ID == auth.ID {

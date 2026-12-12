@@ -1,4 +1,4 @@
-//go:build darwin && cgo
+//go:build (darwin && cgo) || windows
 
 package main
 
@@ -7,21 +7,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"time"
 )
 
-func desktopCLI() (string, error) {
-	for _, bundle := range []string{"/Applications/ChatGPT.app", "/Applications/Codex.app"} {
-		path := filepath.Join(bundle, "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
-		if binary, err := exec.LookPath(path); err == nil {
-			return binary, nil
-		}
-	}
-	return findCLI()
+func codexAppServer(ctx context.Context, binary, home string, options ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, binary, append([]string{"app-server"}, options...)...)
+	cmd.Dir = home
+	cmd.Env = append(os.Environ(), "CODEX_HOME="+home, "PATH="+codexPath(binary))
+	configureCodexProcess(cmd)
+	return cmd
 }
 
 var errProviderMissing = errors.New("未注册 Tide 提供商")
@@ -32,8 +32,9 @@ func registerGatewayProvider(binary, home, key string) error {
 }
 
 func tideProvider(key string, managed bool) object {
+	command, args := gatewayAuth(key)
 	provider := object{"name": "Tide", "base_url": "http://" + gatewayAddress + "/v1", "wire_api": "responses", "supports_websockets": false,
-		"auth": object{"command": "/bin/cat", "args": []any{key}}}
+		"auth": object{"command": command, "args": args}}
 	if managed {
 		provider["http_headers"] = object{"X-Tide-Source": "managed"}
 	}
@@ -56,6 +57,7 @@ func gatewayProvider(binary, home, key string, register bool) error {
 }
 
 type userConfig struct {
+	BaseURL   *string        `json:"openai_base_url"`
 	Default   *string        `json:"model_provider"`
 	Providers map[string]any `json:"model_providers"`
 }
@@ -68,9 +70,7 @@ func replaceConfig(path string, value any) object {
 func editUserConfig(binary, home string, edit func(userConfig) ([]object, error)) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, "app-server")
-	cmd.Dir = home
-	cmd.Env = append(os.Environ(), "CODEX_HOME="+home, "PATH="+filepath.Dir(binary)+":/opt/homebrew/bin:/usr/local/bin:"+os.Getenv("PATH"))
+	cmd := codexAppServer(ctx, binary, home)
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -134,7 +134,7 @@ func editUserConfig(binary, home string, edit func(userConfig) ([]object, error)
 		return err
 	}
 	for _, layer := range read.Layers {
-		if layer.Name.Type != "user" || layer.Name.Profile != "" || filepath.Clean(layer.Name.File) != filepath.Join(home, "config.toml") {
+		if layer.Name.Type != "user" || layer.Name.Profile != "" || !sameConfigPath(layer.Name.File, filepath.Join(home, "config.toml")) {
 			continue
 		}
 		edits, err := edit(layer.Config)
@@ -154,4 +154,24 @@ func editUserConfig(binary, home string, edit func(userConfig) ([]object, error)
 		return nil
 	}
 	return errors.New("无法确定 Codex 用户配置的位置")
+}
+
+func gatewayProfile(key string) []byte {
+	command, args := gatewayAuth(key)
+	var quoted []string
+	for _, arg := range args {
+		quoted = append(quoted, fmt.Sprintf("%q", arg))
+	}
+	return []byte(fmt.Sprintf(`model_provider = "tide"
+
+[model_providers.tide]
+name = "Tide"
+base_url = "http://%s/v1"
+wire_api = "responses"
+supports_websockets = false
+
+[model_providers.tide.auth]
+command = %q
+args = [%s]
+`, gatewayAddress, command, strings.Join(quoted, ", ")))
 }

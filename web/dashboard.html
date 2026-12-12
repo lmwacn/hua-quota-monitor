@@ -403,12 +403,12 @@
         const parameters = new URLSearchParams();
         if (cached) parameters.set("cached", "1");
         if (accountName) parameters.set("account", accountName);
-        return `/api/codex?${parameters.toString()}`;
+        return `./api/codex?${parameters.toString()}`;
       }
 
       async function loadAccounts() {
         try {
-          const response = await fetch("/api/accounts", { cache: "no-store" });
+          const response = await fetch("./api/accounts", { cache: "no-store" });
           if (!response.ok) return;
           const data = await response.json();
           const accounts = data.accounts || [];
@@ -580,8 +580,8 @@
                 const expires = credit.expires_at ? new Date(credit.expires_at) : null;
                 const remaining = expires ? fmtDuration(Math.floor((expires - Date.now()) / 1000)) : "-";
                 return `<tr>
-                  <td>${credit.status || "-"}</td>
-                  <td>${credit.title || "-"}</td>
+                  <td>${escapeHtml(credit.status || "-")}</td>
+                  <td>${escapeHtml(credit.title || "-")}</td>
                   <td>${fmtTime(credit.granted_at)}</td>
                   <td>${fmtTime(credit.expires_at)}</td>
                   <td>${remaining}</td>

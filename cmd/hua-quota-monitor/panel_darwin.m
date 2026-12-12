@@ -646,7 +646,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     NSDictionary *connection = panel[@"takeover"];
     if (running && !failed) {
         if ([connection[@"problem"] length]) { state = @"接管异常"; failed = YES; }
-        else if ([connection[@"managed"] boolValue]) state = [connection[@"verified"] boolValue] ? @"已接管" : @"待验证";
+        else if ([connection[@"managed"] boolValue]) state = [connection[@"failure"] length] ? @"转发异常" : [connection[@"verified"] boolValue] ? @"已接管" : @"已配置";
     }
     NSButton *status = button(content,state,NSMakeRect(PanelWidth-145,7,98,26),self,@selector(openRouting:));
     status.bordered = NO;
@@ -656,7 +656,8 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     status.imagePosition = NSImageLeading;
     status.imageHugsTitle = YES;
     status.contentTintColor = failed ? NSColor.systemRedColor : (running ? [NSColor colorWithRed:0.04 green:0.48 blue:0.27 alpha:1] : NSColor.secondaryLabelColor);
-    if ([state isEqual:@"待验证"]) status.contentTintColor = NSColor.systemOrangeColor;
+    if ([state isEqual:@"已配置"]) status.contentTintColor = NSColor.systemBlueColor;
+    if ([state isEqual:@"转发异常"]) status.contentTintColor = NSColor.systemRedColor;
     status.toolTip = [connection[@"verified"] boolValue] ? @"已收到接管配置的成功请求，不代表所有会话都经过 Tide" : @"查看网关与路由";
     TidePageTabs *tabs = [TidePageTabs segmentedControlWithLabels:@[@"账号", @"路由", @"设置"]
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(selectPage:)];
@@ -836,7 +837,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         y += 21;
     }
     [clients insertObject:@{@"title":@"接管 Codex", @"action":@"show-routes",
-        @"state":[panel[@"takeover"][@"managed"] boolValue] ? ([panel[@"takeover"][@"verified"] boolValue] ? @"已接管" : @"待验证") : ([prefs[@"desktop"] isEqual:@"配置冲突"] ? @"配置冲突" : @"前往路由")} atIndex:0];
+        @"state":[panel[@"takeover"][@"managed"] boolValue] ? ([panel[@"takeover"][@"verified"] boolValue] ? @"已接管" : @"已配置") : ([prefs[@"desktop"] isEqual:@"配置冲突"] ? @"配置冲突" : @"前往路由")} atIndex:0];
     y = [self addSettingsGroup:@"客户端接入" entries:clients accessory:nil to:document y:y];
     y = [self addSettingsGroup:@"通用" entries:other accessory:nil to:document y:y];
     NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
@@ -949,10 +950,11 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     take.target = self;
     take.action = @selector(settingAction:);
     [client addSubview:take];
-    NSString *result = busy ? @"处理中…" : problem ? @"请检查配置" : !managed ? @"未接管" : verified ? @"已接管" : @"待验证";
-    NSColor *tint = problem ? NSColor.systemRedColor : managed && !busy ? (verified ? [NSColor colorWithRed:0.04 green:0.48 blue:0.27 alpha:1] : NSColor.systemOrangeColor) : NSColor.secondaryLabelColor;
+    NSString *result = busy ? @"处理中…" : problem ? @"请检查配置" : !managed ? @"未接管" : [connection[@"failure"] length] ? @"转发异常" : verified ? @"已接管" : @"已配置";
+    NSColor *tint = problem || [connection[@"failure"] length] ? NSColor.systemRedColor : managed && !busy ? (verified ? [NSColor colorWithRed:0.04 green:0.48 blue:0.27 alpha:1] : NSColor.systemBlueColor) : NSColor.secondaryLabelColor;
     label(client,result,NSMakeRect(121,10,width-182,18),[NSFont systemFontOfSize:12 weight:NSFontWeightMedium],tint).alignment = NSTextAlignmentRight;
-    NSString *hint = !running ? @"先开启本地网关" : ![panel[@"available"] integerValue] ? @"暂无可用账号，请检查参与账号和额度" : managed ? (verified ? @"已收到新会话请求，旧会话可能仍走原线路" : @"请在桌面端或 CLI 新建会话，发送一条消息") : @"桌面端与 CLI 共用默认配置，保留当前登录";
+    NSString *hint = !running ? @"先开启本地网关" : ![panel[@"available"] integerValue] ? @"暂无可用账号，请检查参与账号和额度" : managed ? (verified ? @"已收到新会话请求，旧会话可能仍走原线路" : @"保留 ChatGPT 登录，首个请求成功后显示已接管") : @"桌面端与 CLI 共用默认配置，保留当前登录";
+    if ([connection[@"failure"] length]) hint = connection[@"failure"];
     if (problem) hint = connection[@"problem"];
     label(client,hint,NSMakeRect(12,34,width-24,18),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor).toolTip = hint;
     NSDictionary *stats = panel[@"stats"];

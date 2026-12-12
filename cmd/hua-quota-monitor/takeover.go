@@ -1,16 +1,19 @@
-//go:build darwin && cgo
+//go:build (darwin && cgo) || windows
 
 package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 )
 
 type connectionState struct {
+	Failure  string `json:"failure,omitempty"`
 	Managed  bool   `json:"managed"`
 	Verified bool   `json:"verified"`
 	Busy     bool   `json:"busy"`
@@ -22,14 +25,76 @@ func (c *menuController) hasTakeoverFile() bool {
 	return !errors.Is(err, os.ErrNotExist)
 }
 
+func (c *menuController) verificationLocked(verified bool) error {
+	takeoverLock.Lock()
+	defer takeoverLock.Unlock()
+	path := c.gatewayFile(takeoverFile)
+	data, err := readRegular(path)
+	if err != nil {
+		return err
+	}
+	var prior takeoverSnapshot
+	if json.Unmarshal(data, &prior) != nil || !prior.Native || !sameConfigPath(prior.Key, c.gatewayFile("gateway.key")) {
+		return errors.New("接管记录不匹配")
+	}
+	if prior.Verified == verified {
+		return nil
+	}
+	prior.Verified = verified
+	data, err = json.Marshal(prior)
+	if err != nil {
+		return err
+	}
+	return writePrivate(path, data)
+}
+
+func (c *menuController) recordNativeFailure(server *http.Server, code int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := &c.takeover
+	if c.gateway.server != server || !s.Managed {
+		return
+	}
+	s.Failure = fmt.Sprintf("最近请求失败（HTTP %d），请查看路由记录", code)
+	if code == 200 || code == 0 {
+		s.Failure = "最近一次响应未完整结束，请重试"
+	}
+	if code == 403 {
+		s.Failure = "登录状态不匹配，请检查 Codex 当前账号"
+	}
+	if s.Verified {
+		if err := c.verificationLocked(false); err != nil {
+			s.Failure += " · 状态未保存"
+		}
+		s.Verified = false
+	}
+	c.renderLocked()
+}
+
 func (c *menuController) markVerified(server *http.Server) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := &c.takeover
 	if c.gateway.server == server && s.Managed && !s.Verified && s.Problem == "" {
 		s.Verified = true
+		s.Failure = ""
+		if err := c.verificationLocked(true); err != nil {
+			s.Failure = "转发成功，但验证记录保存失败"
+		}
 		c.renderLocked()
 	}
+}
+
+func (c *menuController) checkNativeLogin() error {
+	raw, err := readRegular(c.store.canonical)
+	if err != nil {
+		return errors.New("请先在 Codex 登录 ChatGPT，再启用接管")
+	}
+	auth, err := decodeCredentials(raw)
+	if err != nil || auth.ID == "" {
+		return errors.New("接管需要已登录的 ChatGPT 账号")
+	}
+	return nil
 }
 
 func (c *menuController) takeoverReadyLocked() error {
@@ -80,16 +145,22 @@ func (c *menuController) changeConnection(op string) (result error) {
 	if home == "" {
 		home = filepath.Dir(c.store.canonical)
 	}
+	if op == "resume" && c.gateway.server == nil {
+		op = "inspect"
+	}
 	restore := c.takeover.Managed || c.hasTakeoverFile()
-	if !restore && (op == "inspect" || stopping) {
+	if !restore && (op == "inspect" || op == "resume" || stopping) {
 		// 进程重启后，不能把恢复记录丢失误判成从未接管。
 		raw, err := os.ReadFile(filepath.Join(home, "config.toml"))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		restore = bytes.Contains(raw, []byte("X-Tide-Source"))
+		restore = bytes.Contains(raw, []byte("X-Tide-Source")) || bytes.Contains(raw, []byte(nativeEndpoint))
 	}
 	if op == "enable" {
+		if err := c.checkNativeLogin(); err != nil {
+			return err
+		}
 		if err := c.takeoverReadyLocked(); err != nil {
 			return err
 		}
@@ -100,29 +171,44 @@ func (c *menuController) changeConnection(op string) (result error) {
 	}
 	if restore || op == "enable" {
 		action := op
+		if op == "resume" && c.checkNativeLogin() != nil {
+			action = "inspect"
+		}
 		if stopping {
 			action = "restore"
-		}
-		binary, err := desktopCLI()
-		if err != nil {
-			return err
 		}
 		c.takeover.Busy = true
 		c.renderLocked()
 		c.mu.Unlock()
-		managed, err := takeoverConfig(binary, home, c.gatewayFile("gateway.key"), action)
+		binary, err := desktopCLI()
+		var managed bool
+		if err == nil {
+			managed, err = takeoverConfig(binary, home, c.gatewayFile("gateway.key"), action)
+		}
 		c.mu.Lock()
 		c.takeover.Busy = false
 		c.takeover.Problem = ""
 		if err != nil {
+			if managed {
+				c.takeover.Managed = true
+			}
 			c.takeover.Verified = false
 			c.takeover.Problem = err.Error()
 			c.renderLocked()
 			return err
 		}
 		c.takeover.Managed = managed
-		if !managed || action != "inspect" {
+		if !managed {
 			c.takeover.Verified = false
+			c.takeover.Failure = ""
+		} else {
+			var prior takeoverSnapshot
+			raw, e := readRegular(c.gatewayFile(takeoverFile))
+			if e != nil || json.Unmarshal(raw, &prior) != nil {
+				c.takeover.Problem = "接管记录读取失败"
+			} else {
+				c.takeover.Verified = prior.Verified
+			}
 		}
 		c.renderLocked()
 		if stopping && managed {

@@ -1,4 +1,4 @@
-//go:build darwin && cgo
+//go:build (darwin && cgo) || windows
 
 package main
 
@@ -10,34 +10,10 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 )
-
-func findCLI() (string, error) {
-	if path, err := exec.LookPath("codex"); err == nil {
-		return path, nil
-	}
-	home, _ := os.UserHomeDir()
-	candidates := []string{
-		filepath.Join(home, ".npm-global/bin/codex"), filepath.Join(home, ".local/bin/codex"),
-		"/opt/homebrew/bin/codex", "/usr/local/bin/codex",
-	}
-	if prefix := os.Getenv("NPM_CONFIG_PREFIX"); prefix != "" {
-		candidates = append([]string{filepath.Join(prefix, "bin", "codex")}, candidates...)
-	}
-	for _, bundle := range []string{"/Applications/ChatGPT.app", "/Applications/Codex.app"} {
-		candidates = append(candidates, filepath.Join(bundle, "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"))
-	}
-	for _, candidate := range candidates {
-		if path, err := exec.LookPath(candidate); err == nil {
-			return path, nil
-		}
-	}
-	return "", errors.New("未找到 Codex CLI")
-}
 
 func webLogin(parent context.Context, onURL func(string)) ([]byte, error) {
 	cli, err := findCLI()
@@ -55,9 +31,7 @@ func isolatedLogin(parent context.Context, cli string, onURL func(string)) ([]by
 	defer os.RemoveAll(home)
 	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
-	command := exec.CommandContext(ctx, cli, "app-server", "-c", `cli_auth_credentials_store="file"`)
-	command.Env = append(os.Environ(), "CODEX_HOME="+home,
-		"PATH="+filepath.Dir(cli)+":/opt/homebrew/bin:/usr/local/bin:"+os.Getenv("PATH"))
+	command := codexAppServer(ctx, cli, home, "-c", `cli_auth_credentials_store="file"`)
 	input, err := command.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -73,7 +47,7 @@ func isolatedLogin(parent context.Context, cli string, onURL func(string)) ([]by
 	}
 	defer func() {
 		input.Close()
-		command.Process.Signal(os.Interrupt)
+		stopLogin(command)
 		timer := time.AfterFunc(2*time.Second, func() { command.Process.Kill() })
 		command.Wait()
 		timer.Stop()

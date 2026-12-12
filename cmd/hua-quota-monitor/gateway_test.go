@@ -1,4 +1,4 @@
-//go:build darwin && cgo
+//go:build (darwin && cgo) || windows
 
 package main
 
@@ -139,6 +139,16 @@ func TestGatewayCodexClient(t *testing.T) {
 	t.Run("profile", func(t *testing.T) { testCodexClient(t, false) })
 	t.Run("default", func(t *testing.T) { testCodexClient(t, true) })
 }
+
+type testModelTransport struct{ http.RoundTripper }
+
+func (t testModelTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host == "chatgpt.com" {
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"models":[]}`)), Request: r}, nil
+	}
+	return t.RoundTripper.RoundTrip(r)
+}
+
 func testCodexClient(t *testing.T, managed bool) {
 	binary := os.Getenv("TIDE_TEST_CODEX")
 	if binary == "" {
@@ -168,6 +178,7 @@ func testCodexClient(t *testing.T, managed bool) {
 			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev["type"], data)
 		}
 	})
+	g.key = strings.Repeat("a", 64)
 	g.verified = func() { mu.Lock(); verified = true; mu.Unlock() }
 	front := httptest.NewUnstartedServer(g)
 	g.host = front.Listener.Addr().String()
@@ -185,8 +196,14 @@ func testCodexClient(t *testing.T, managed bool) {
 	defer cancel()
 	args := []string{"exec", "--ephemeral", "--skip-git-repo-check", "--model", "gpt-5.4", "--sandbox", "read-only"}
 	if managed {
+		g.client.Transport = testModelTransport{g.client.Transport}
+		g.nativeAuthFile = filepath.Join(dir, "auth.json")
+		before = nativeTestAuth()
+		if err := os.WriteFile(g.nativeAuthFile, before, 0600); err != nil {
+			t.Fatal(err)
+		}
 		file := filepath.Join(dir, "config.toml")
-		if err := os.WriteFile(file, []byte("# demo\n"), 0600); err != nil {
+		if err := os.WriteFile(file, nativeTestConfig(t), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if ok, err := takeoverConfig(binary, dir, key, "enable"); !ok || err != nil {
@@ -199,6 +216,7 @@ func testCodexClient(t *testing.T, managed bool) {
 		if err := os.WriteFile(file, bytes.ReplaceAll(raw, []byte(gatewayAddress), []byte(g.host)), 0600); err != nil {
 			t.Fatal(err)
 		}
+		assertNativeCodexIdentity(t, binary, dir)
 	} else {
 		args = append(args, "--profile", "tide")
 	}

@@ -1,4 +1,4 @@
-//go:build darwin && cgo
+//go:build (darwin && cgo) || windows
 
 package main
 
@@ -13,7 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
+
 	"path/filepath"
 	"slices"
 	"strings"
@@ -47,7 +47,7 @@ func (c *menuController) gatewayFile(name string) string {
 
 func createGatewayFile(path string, content []byte) error {
 	// 通过同目录硬链接一次发布完整文件，避免覆盖用户文件或并发读取半份密钥。
-	f, err := os.CreateTemp(filepath.Dir(path), ".tide-")
+	f, err := createPrivateTemp(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
@@ -137,6 +137,13 @@ func (c *menuController) listenGateway() error {
 		client:   &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		sessions: make(map[string]gatewayRoute), cooldown: make(map[string]time.Time), load: make(map[string]int)}
 	server := &http.Server{Handler: g, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10}
+	g.nativeAuthFile = c.store.canonical
+	g.nativeEnabled = func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.takeover.Managed && c.takeover.Problem == "" && c.gateway.server == server
+	}
+	g.nativeFailed = func(code int) { c.recordNativeFailure(server, code) }
 	g.verified = func() { c.markVerified(server) }
 	c.gateway.server = server
 	go func() {
@@ -351,14 +358,14 @@ func (c *menuController) gatewayActionLocked(op string, p profile, argument stri
 		name := next.Model
 		c.gateway.installing = true
 		go func() {
-			err := exec.Command("/usr/bin/python3", "-I", "-c", privacyHelper, "install", name, c.gatewayFile(filepath.Join("privacy", name))).Run()
+			err := installPrivacyModel(name, c.gatewayFile(filepath.Join("privacy", name)))
 			c.mu.Lock()
 			c.gateway.installing = false
 			go c.inspectSettings()
 			c.renderLocked()
 			c.mu.Unlock()
 			if err != nil {
-				displayMessage("隐私模型准备失败", "检查网络和可用空间。AstrLink Guard 需要 uv。可取消选择后重新点选以重试。")
+				displayMessage("隐私模型准备失败", err.Error())
 			}
 		}()
 	}
@@ -371,19 +378,4 @@ func (c *menuController) gatewayActionLocked(op string, p profile, argument stri
 	}
 	c.renderLocked()
 	return nil
-}
-
-func gatewayProfile(key string) []byte {
-	return []byte(fmt.Sprintf(`model_provider = "tide"
-
-[model_providers.tide]
-name = "Tide"
-base_url = "http://%s/v1"
-wire_api = "responses"
-supports_websockets = false
-
-[model_providers.tide.auth]
-command = "/bin/cat"
-args = [%q]
-`, gatewayAddress, key))
 }

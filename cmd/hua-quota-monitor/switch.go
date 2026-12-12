@@ -226,8 +226,6 @@ func serverBusy(server appServer, home string) (bool, error) {
 	return false, nil
 }
 
-type reloadError struct{ error }
-
 func activateInDesktop(store accountStore, name string, app desktopApp, confirmRestart func() bool) error {
 	home, err := filepath.EvalSymlinks(filepath.Dir(store.canonical))
 	if err != nil {
