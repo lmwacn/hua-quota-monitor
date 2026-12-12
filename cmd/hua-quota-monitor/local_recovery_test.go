@@ -114,4 +114,23 @@ func TestLocalRecoveryRechecksAppend(t *testing.T) {
 	if msg, err := g.recoverMessage(r, "native-secret"); err == nil || msg != nil {
 		t.Fatal("回滚后仍沿用缓存")
 	}
+	w := nativeCall(g, "POST", "/responses", strings.NewReader(sealedTurn), func(req *http.Request) { req.Header.Set("Thread-Id", historyTestA) })
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "撤回") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+}
+
+func TestLocalRecoveryConflictingVolumes(t *testing.T) {
+	g := newNativeGateway(t, func(http.ResponseWriter, *http.Request) { t.Error("重复压缩点不应转发") })
+	g.localEnabled = func() bool { return true }
+	for _, id := range []string{historyTestA, historyTestA + "_" + historyTestB} {
+		path := makeHistoryPath(t, filepath.Dir(g.nativeAuthFile), "12", historyTestPrefix+id+".jsonl")
+		if err := os.WriteFile(path, []byte(sampleRollout), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := nativeCall(g, "POST", "/responses", strings.NewReader(sealedTurn), func(req *http.Request) { req.Header.Set("Thread-Id", historyTestA) })
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "多个历史文件") {
+		t.Fatal(w.Code, w.Body.String())
+	}
 }

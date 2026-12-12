@@ -17,6 +17,16 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
+var errHistoryRollback = errors.New("会话含撤回记录，无法安全摘录，请恢复原线路或新建会话")
+
+func recoveryError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errHistoryRollback) || errors.Is(err, errHistoryAmbiguous) {
+		gatewayError(w, http.StatusConflict, err.Error())
+		return
+	}
+	gatewayError(w, http.StatusServiceUnavailable, "无法安全读取或检查会话摘要，未转发")
+}
+
 func (g *modelGateway) canRecover() bool {
 	return g.localEnabled != nil && g.localEnabled() && g.nativeAuthFile != ""
 }
@@ -188,7 +198,7 @@ func excerptAtCheckpoint(ctx context.Context, src io.Reader, id, seal string) (j
 		}
 		// 撤回记录也可能出现在压缩点之后，必须核对至文件末尾。
 		if line.Type == "event_msg" && p.Type == "thread_rolled_back" {
-			return nil, errors.New("会话含回滚记录，无法安全摘录")
+			return nil, errHistoryRollback
 		}
 		if matched != nil {
 			continue

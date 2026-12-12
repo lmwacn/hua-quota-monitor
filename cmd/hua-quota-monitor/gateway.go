@@ -367,7 +367,7 @@ func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []by
 		}
 		next, ok, err := g.restoreSummary(r, body, mask, trace, private)
 		if err != nil {
-			gatewayError(w, 503, "跨账号摘要检查失败")
+			recoveryError(w, err)
 			return
 		}
 		if !ok {
@@ -381,7 +381,7 @@ func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []by
 		// 已在该会话使用过重放时，不能把原始密文重新交给接手账号。
 		next, ok, err := g.restoreSummary(r, body, mask, trace, &bound)
 		if err != nil {
-			gatewayError(w, 503, "本地历史读取或检查失败，未转发")
+			recoveryError(w, err)
 			return
 		}
 		if ok {
@@ -408,7 +408,7 @@ func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []by
 		if a.ID == "" && native && bound && !transferred {
 			next, ok, err := g.restoreSummary(r, body, mask, trace, nil)
 			if err != nil {
-				gatewayError(w, 503, "无法安全读取或检查跨账号摘要，未转发")
+				recoveryError(w, err)
 				return
 			}
 			if ok {
@@ -515,7 +515,7 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 	if native && !retried && refusedSeal(response) {
 		next, ok, err := g.restoreSummary(r, body, mask, trace, nil)
 		if err != nil {
-			gatewayError(w, 503, "跨账号摘要检查失败")
+			recoveryError(w, err)
 			return false
 		}
 		label := "改用跨账号摘要重试"
