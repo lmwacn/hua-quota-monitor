@@ -447,7 +447,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     BOOL (^changed)(NSString *) = ^BOOL(NSString *key) {
         return old[key] != next[key] && ![old[key] isEqual:next[key]];
     };
-    BOOL routesChanged = changed(@"routes") || changed(@"accounts") || changed(@"weighted");
+    BOOL routesChanged = changed(@"routes");
     BOOL quotaChanged = changed(@"weighted") || changed(@"gateway_running") || changed(@"accounts") || changed(@"updated") || changed(@"account_busy") || changed(@"has_error") || changed(@"additions") || changed(@"switch_message");
     BOOL settingsChanged = changed(@"settings");
     BOOL updatingChanged = changed(@"updating");
@@ -617,6 +617,19 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 - (void)addNavigationTo:(NSView *)content {
     label(content, @"Tide", NSMakeRect(PanelInset + 3, 10, 56, 21),
           [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold], NSColor.labelColor);
+    if (_page == 0 && [_model[@"panel"][@"gateway_running"] boolValue]) {
+        NSString *title = @"按权重分配新会话";
+        label(content,title,NSMakeRect(PanelWidth-198,12,106,17),
+              [NSFont systemFontOfSize:12],NSColor.secondaryLabelColor).alignment = NSTextAlignmentRight;
+        NSSwitch *mode = [[[NSSwitch alloc] initWithFrame:NSMakeRect(PanelWidth-86,9,36,22)] autorelease];
+        mode.controlSize = NSControlSizeSmall;
+        mode.identifier = @"weighted";
+        mode.accessibilityLabel = title;
+        mode.state = [_model[@"panel"][@"weighted"] boolValue];
+        mode.target = self;
+        mode.action = @selector(settingAction:);
+        [content addSubview:mode];
+    }
     TidePageTabs *tabs = [TidePageTabs segmentedControlWithLabels:@[@"额度", @"路由", @"设置"]
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(selectPage:)];
     tabs.segmentStyle = NSSegmentStyleRounded;
@@ -807,28 +820,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     CGFloat width = PanelWidth-2*PanelInset;
     QuotaPanelView *document = panel_view(NSMakeRect(0,0,width,0));
     NSArray *rows = _model[@"panel"][@"routes"] ?: @[];
-    BOOL weighted = [_model[@"panel"][@"weighted"] boolValue];
-    label(document,@"按权重分配新会话",NSMakeRect(6,5,width-62,19),[NSFont systemFontOfSize:13 weight:NSFontWeightSemibold],NSColor.labelColor);
-    NSSwitch *mode = [[[NSSwitch alloc] initWithFrame:NSMakeRect(width-45,3,36,22)] autorelease];
-    mode.identifier = @"weighted";
-    mode.accessibilityLabel = @"按权重分配新会话";
-    mode.state = weighted;
-    mode.target = self;
-    mode.action = @selector(settingAction:);
-    [document addSubview:mode];
-    CGFloat y = 34;
-    if (weighted) {
-        for (NSDictionary *account in self.accounts) {
-            if (![account[@"route_enabled"] boolValue]) continue;
-            label(document,account[@"label"],NSMakeRect(7,y+4,width-115,19),[NSFont systemFontOfSize:13],NSColor.labelColor);
-            [self addWeightFor:account to:document right:width-7 y:y];
-            y += 30;
-        }
-        if (y == 34) {
-            label(document,@"请先在额度页选择参与路由的账号",NSMakeRect(6,y,width-12,18),[NSFont systemFontOfSize:12],NSColor.secondaryLabelColor);
-            y += 24;
-        }
-    }
+    CGFloat y = 0;
     label(document,@"最近请求",NSMakeRect(6,y+4,width-12,17),[NSFont systemFontOfSize:11 weight:NSFontWeightSemibold],NSColor.secondaryLabelColor);
     y += 26;
     for (NSDictionary *route in rows) {
