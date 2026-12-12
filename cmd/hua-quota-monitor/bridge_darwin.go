@@ -3,7 +3,7 @@
 package main
 
 /*
-#cgo LDFLAGS: -framework AppKit
+#cgo LDFLAGS: -framework AppKit -framework QuartzCore
 #include <stdlib.h>
 #include "native.h"
 */

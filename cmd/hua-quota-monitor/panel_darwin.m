@@ -1,3 +1,4 @@
+#import <QuartzCore/QuartzCore.h>
 #import "panel.h"
 #include "_cgo_export.h"
 
@@ -530,7 +531,8 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             return nil;
         }
         if (event.keyCode == 53 && event.window == panelWindow) {
-            [_popover close];
+            if (_allRoutes) [self toggleHistory:nil];
+            else [_popover close];
             return nil;
         }
     } else if (event.window != panelWindow && event.window != _button.window && event.window != _switchPopover.contentViewController.view.window) {
@@ -624,9 +626,15 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 }
 
 - (void)navigateTo:(NSInteger)page {
+    if (page == 1 && _allRoutes) {
+        [self toggleHistory:nil];
+        return;
+    }
     if (page < 0 || page > 2 || page == _page) return;
     [self cancelSwitch:nil];
-    _offsets[_page] = _scroll.contentView.bounds.origin.y;
+    if (!_allRoutes) _offsets[_page] = _scroll.contentView.bounds.origin.y;
+    _allRoutes = NO;
+    _expandedRoute = 0;
     _slideFrom = slide_position(_slideFrom, _page, _slideStart);
     _slideStart = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 0 : NSProcessInfo.processInfo.systemUptime;
     _page = page;
@@ -941,11 +949,68 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 }
 
 - (void)toggleHistory:(NSButton *)sender {
+    if (!_allRoutes) _offsets[1] = _scroll.contentView.bounds.origin.y;
     _allRoutes = !_allRoutes;
-    [self rebuild];
+    _expandedRoute = 0;
+    [self rebuildAtOffset:_allRoutes ? 0 : _offsets[1]];
+    if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        _scroll.wantsLayer = YES;
+        CATransition *transition = [CATransition animation];
+        transition.type = kCATransitionPush;
+        transition.subtype = _allRoutes ? kCATransitionFromRight : kCATransitionFromLeft;
+        transition.duration = PageTransitionDuration;
+        [_scroll.layer addAnimation:transition forKey:@"history"];
+    }
+}
+
+static void forwardingLine(NSView *parent, NSRect frame, NSColor *color, BOOL active) {
+    NSView *wire = [[[NSView alloc] initWithFrame:frame] autorelease];
+    wire.wantsLayer = YES;
+    [parent addSubview:wire];
+    CGFloat end = NSWidth(frame)-9;
+    CAShapeLayer *path = [CAShapeLayer layer];
+    CGMutablePathRef shape = CGPathCreateMutable();
+    CGPathMoveToPoint(shape,NULL,3,9);
+    CGPathAddLineToPoint(shape,NULL,end,9);
+    path.path = shape;
+    CGPathRelease(shape);
+    path.strokeColor = color.CGColor;
+    path.lineWidth = 1.5;
+    path.lineCap = kCALineCapRound;
+    [wire.layer addSublayer:path];
+    CALayer *dot = [CALayer layer];
+    dot.frame = CGRectMake(end-3,6,6,6);
+    dot.cornerRadius = 3;
+    dot.backgroundColor = color.CGColor;
+    [wire.layer addSublayer:dot];
+    if (!active || NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) return;
+    path.lineDashPattern = @[@3,@5];
+    CABasicAnimation *flow = [CABasicAnimation animationWithKeyPath:@"lineDashPhase"];
+    flow.fromValue = @0;
+    flow.toValue = @(-8);
+    flow.duration = 0.7;
+    flow.repeatCount = HUGE_VALF;
+    [path addAnimation:flow forKey:@"flow"];
+    CALayer *halo = [CALayer layer];
+    halo.frame = dot.frame;
+    halo.cornerRadius = 3;
+    halo.backgroundColor = color.CGColor;
+    [wire.layer addSublayer:halo];
+    CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    pulse.fromValue = @1;
+    pulse.toValue = @2.8;
+    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    fade.fromValue = @0.4;
+    fade.toValue = @0;
+    CAAnimationGroup *group = [CAAnimationGroup animation];
+    group.animations = @[pulse,fade];
+    group.duration = 1.4;
+    group.repeatCount = HUGE_VALF;
+    [halo addAnimation:group forKey:@"pulse"];
 }
 
 - (NSView *)makeRoutes {
+    if (_allRoutes) return [self requestHistory];
     CGFloat width = PanelWidth-2*PanelInset;
     QuotaPanelView *document = panel_view(NSMakeRect(0,0,width,0));
     NSDictionary *panel = _model[@"panel"];
@@ -1089,16 +1154,55 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         y += 21;
     }
     NSArray *rows = panel[@"routes"] ?: @[];
-    label(document,@"最近请求",NSMakeRect(6,y+4,width-90,17),[NSFont boldSystemFontOfSize:12],NSColor.labelColor);
-    if (rows.count > 5) {
-        NSButton *all = button(document,_allRoutes ? @"收起" : @"全部 ›",NSMakeRect(width-59,y,57,23),self,@selector(toggleHistory:));
-        all.bordered = NO;
-        all.contentTintColor = NSColor.controlAccentColor;
-    }
-    y += 26;
-    NSUInteger shown = 0;
+    NSDictionary *current = rows.firstObject;
+    NSUInteger active = 0;
     for (NSDictionary *route in rows) {
-        if (!_allRoutes && shown++ >= 5) break;
+        if (![route[@"status"] isEqual:@"处理中"]) continue;
+        if (active == 0) current = route;
+        active++;
+    }
+    NSString *heading = active ? [NSString stringWithFormat:@"实时转发 · %lu 个处理中",(unsigned long)active] : @"实时转发";
+    label(document,heading,NSMakeRect(6,y+4,width-80,17),[NSFont boldSystemFontOfSize:12],NSColor.labelColor);
+    NSButton *all = button(document,@"全部 ›",NSMakeRect(width-59,y,57,23),self,@selector(toggleHistory:));
+    all.accessibilityLabel = @"查看全部请求";
+    all.bordered = NO;
+    all.contentTintColor = NSColor.controlAccentColor;
+    y += 28;
+    if (!current) {
+        label(document,@"暂无网关请求",NSMakeRect(6,y,width-12,19),[NSFont systemFontOfSize:12],NSColor.secondaryLabelColor);
+        return [self pageWithDocument:document height:y+26];
+    }
+    QuotaPanelView *card = panel_view(NSMakeRect(0,y,width,58));
+    card.fill = [NSColor colorWithWhite:0.965 alpha:1];
+    card.cornerRadius = 12;
+    [document addSubview:card];
+    NSString *account = [current[@"accounts"] lastObject];
+    NSString *model = [current[@"model"] length] ? current[@"model"] : @"请求";
+    if (account && !active) {
+        account = [account stringByReplacingOccurrencesOfString:@" [(][0-9]{3}[)]$" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0,account.length)];
+    }
+    NSString *dest = account ?: (active ? @"分配中" : @"尚未转发");
+    NSInteger code = [current[@"code"] integerValue];
+    BOOL success = code >= 200 && code < 300 && ![current[@"status"] hasPrefix:@"已中断"];
+    NSColor *color = active ? NSColor.systemBlueColor : (success ? NSColor.systemGreenColor : NSColor.systemRedColor);
+    NSFont *font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+    label(card,model,NSMakeRect(12,9,133,18),font,NSColor.labelColor).toolTip = model;
+    NSTextField *target = label(card,dest,NSMakeRect(width-118,9,106,18),font,NSColor.labelColor);
+    target.toolTip = dest;
+    target.alignment = NSTextAlignmentRight;
+    forwardingLine(card,NSMakeRect(149,9,width-271,18),color,active>0);
+    label(card,current[@"time"],NSMakeRect(12,32,90,17),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor);
+    label(card,current[@"status"],NSMakeRect(110,32,width-122,17),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor).alignment = NSTextAlignmentRight;
+    return [self pageWithDocument:document height:y+62];
+}
+
+- (NSView *)requestHistory {
+    CGFloat width = PanelWidth-2*PanelInset;
+    QuotaPanelView *document = panel_view(NSMakeRect(0,0,width,0));
+    NSArray *rows = _model[@"panel"][@"routes"] ?: @[];
+    NSString *speedHint = @"非推理输出 Token 数除以首末输出间隔";
+    CGFloat y = 0;
+    for (NSDictionary *route in rows) {
         BOOL expanded = _expandedRoute == [route[@"id"] unsignedIntegerValue];
         NSInteger code = [route[@"code"] integerValue];
         BOOL pending = [route[@"status"] isEqual:@"处理中"];
@@ -1155,7 +1259,20 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         label(document,@"暂无网关请求",NSMakeRect(6,y+8,width-12,19),[NSFont systemFontOfSize:12],NSColor.secondaryLabelColor);
         y += 40;
     }
-    return [self pageWithDocument:document height:y];
+    CGFloat header = 34;
+    CGFloat height = AccountsHeightLimit-header;
+    QuotaPanelView *content = popover_surface(NSMakeRect(0,0,PanelWidth,AccountsTop+AccountsHeightLimit+35));
+    [self addNavigationTo:content];
+    [self addFooterTo:content y:AccountsTop+AccountsHeightLimit];
+    NSButton *back = button(content,@"‹ 返回",NSMakeRect(PanelInset,AccountsTop,59,26),self,@selector(toggleHistory:));
+    back.bordered = NO;
+    back.contentTintColor = NSColor.controlAccentColor;
+    label(content,@"全部请求",NSMakeRect(100,AccountsTop+4,PanelWidth-200,19),[NSFont boldSystemFontOfSize:13],NSColor.labelColor).alignment = NSTextAlignmentCenter;
+    [document setFrameSize:NSMakeSize(width,MAX(y,height))];
+    _scroll = panel_scroll(document,height);
+    [_scroll setFrameOrigin:NSMakePoint(PanelInset,AccountsTop+header)];
+    [content addSubview:_scroll];
+    return content;
 }
 
 - (NSView *)pageWithDocument:(NSView *)document height:(CGFloat)y {

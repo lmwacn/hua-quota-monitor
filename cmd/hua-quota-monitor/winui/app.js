@@ -155,6 +155,7 @@
       if (anchor) dismiss();
       else if (dragging) endDrag(false);
       else if (!search.hidden && search.value) {search.value = "";search.oninput();}
+      else if (showAll) navigate(1);
       else send("close");
       e.preventDefault();
     } else if (anchor && e.key === "Tab") {
@@ -413,7 +414,39 @@
     return card;
   }
 
+  function requestHistory(rows) {
+    const back = button("‹ 返回","link",()=>navigate(1));
+    const bar = row(back,el("h3","","全部请求"));
+    bar.classList.add("history-bar");
+    main.append(bar);
+    if (!rows.length) main.append(el("p","empty","暂无网关请求"));
+    for (const r of rows) main.append(routeEntry(r));
+  }
+  function liveRoute(rows) {
+    const active = rows.filter(entry=>entry.status==="处理中");
+    const title = active.length ? "实时转发 · "+active.length+" 个处理中" : "实时转发";
+    const head = row(el("h3","",title),button("全部 ›","link",()=>navigate(1,true)));
+    head.classList.add("split","requests");
+    main.append(head);
+    const r = active[0] || rows[0];
+    if (!r) {
+      main.append(el("p","empty","暂无网关请求"));
+      return;
+    }
+    const pending = r.status==="处理中";
+    const good = r.code>=200 && r.code<300 && !r.status.startsWith("已中断");
+    const account = r.accounts?.at(-1)?.replace(/ \(\d{3}\)$/,"") || (pending?"正在分配":"尚未转发");
+    const flow = row(text(r.model || "请求"),el("i","flow-wire"),text(account));
+    flow.classList.add("flow",pending?"live":good?"good":"error");
+    const info = row(text(r.time),text(r.status));
+    info.classList.add("split","muted");
+    const card = el("section","card live-route");
+    card.append(flow,info);
+    main.append(card);
+  }
   function routes() {
+    const rows = panel.routes || [];
+    if (showAll) return requestHistory(rows);
     const running = panel.gateway_running, c = panel.takeover || {};
     const gateway = el("section","card");
     const top = row(el("h2","","本地网关"),toggle("本地网关",running,"gateway-toggle",c.busy));
@@ -454,13 +487,7 @@
     });
     main.append(numbers);
     if (stats.warning) main.append(el("p","error muted",stats.warning));
-    const rows = panel.routes || [];
-    const head = row(el("h3","","最近请求"));
-    head.classList.add("split","requests");
-    if (rows.length>5) head.append(button(showAll?"收起":"全部 ›","link",() => {showAll=!showAll;render();}));
-    main.append(head);
-    if (!rows.length) main.append(el("p","empty","暂无网关请求"));
-    for (const r of showAll ? rows : rows.slice(0,5)) main.append(routeEntry(r));
+    liveRoute(rows);
   }
 
   function setting(name, symbol, control, state) {
@@ -523,17 +550,23 @@
     group("关于 Tide",setting("检查更新","download","check-release:1.0","v1.0"),setting("GitHub","link","github"));
   }
 
-  function navigate(next) {
-    if (dragging || page===next) return;
-    scroll[page] = main.scrollTop;
+  function navigate(next, history=false) {
+    if (dragging || (page===next && history===showAll)) return;
+    if (!showAll) scroll[page] = main.scrollTop;
+    const withinRoutes = page===1 && next===1;
+    showAll = history;
     page=next;
     tabs.style.setProperty("--index",page);
     [...tabs.children].forEach((tab,i)=> i===page ? tab.setAttribute("aria-current","page") : tab.removeAttribute("aria-current"));
-    main.setAttribute("aria-label",tabs.children[page].textContent);
-    render(scroll[page]);
-    if (!motion.matches) main.animate([{opacity:.35},{opacity:1}],{duration:160});
+    main.setAttribute("aria-label",showAll?"全部请求":tabs.children[page].textContent);
+    render(showAll ? 0 : scroll[page]);
+    if (withinRoutes) main.querySelector(showAll ? ".history-bar button" : ".requests button")?.focus({preventScroll:true});
+    if (!motion.matches) {
+      const shift = withinRoutes ? (showAll ? 24 : -24) : 0;
+      main.animate([{opacity:.35, transform:"translateX("+shift+"px)"},{opacity:1,transform:"none"}],{duration:160,easing:"ease-out"});
+    }
     if (page===2) send("inspect-settings");
-    if (page===1) send("inspect-takeover");
+    if (page===1 && !withinRoutes) send("inspect-takeover");
   }
   function render(offset=main.scrollTop) {
     if (!model.panel) return;
@@ -573,8 +606,7 @@
   window.tideReceive = data => {
     if (data?.page==="routes" || data==="show-routes") {
       if (anchor) dismiss();
-      showAll=true;
-      if (page===1) render(0); else navigate(1);
+      if (showAll) render(0); else navigate(1,true);
     } else if (data?.panel) update(data);
   };
   if (!window.tideSend) bridge?.addEventListener("message",e=>window.tideReceive(e.data));
