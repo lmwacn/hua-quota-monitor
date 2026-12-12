@@ -529,42 +529,65 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     quotaMenuAction((char *)operation.UTF8String);
 }
 
-- (CGFloat)addSettingsGroup:(NSString *)title entries:(NSArray *)entries to:(NSView *)document y:(CGFloat)y {
-    if (!entries.count) return y;
+- (CGFloat)addSettingsGroup:(NSString *)title entries:(NSArray *)entries accessory:(NSPopUpButton *)accessory to:(NSView *)document y:(CGFloat)y {
+    NSUInteger count = entries.count + (accessory ? 1 : 0);
+    if (!count) return y;
     CGFloat width = NSWidth(document.frame);
-    label(document, title, NSMakeRect(5,y,width-10,17), [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold], NSColor.secondaryLabelColor);
-    y += 21;
-    QuotaPanelView *card = panel_view(NSMakeRect(0,y,width,entries.count*35+6));
-
+    if (title.length) {
+        label(document, title, NSMakeRect(7,y,width-14,16), [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold], NSColor.secondaryLabelColor);
+        y += 18;
+    }
+    CGFloat rowHeight = 30;
+    QuotaPanelView *card = panel_view(NSMakeRect(0,y,width,count*rowHeight+4));
+    card.fill = [NSColor colorWithWhite:0.965 alpha:1];
+    card.cornerRadius = 9;
     [document addSubview:card];
-    CGFloat row = 3;
-    for (NSDictionary *entry in entries) {
-        NSString *op = entry[@"action"];
-        BOOL toggle = [op hasPrefix:@"privacy-"] || [op hasPrefix:@"gateway-account:"] || [@[@"gateway-toggle",@"gateway-mask",@"balance"] containsObject:op ?: @""];
-        if (!op) {
-            label(card, entry[@"title"], NSMakeRect(10,row+6,width-20,18), [NSFont systemFontOfSize:12], NSColor.secondaryLabelColor);
-        } else {
-            NSButton *control;
-            if (toggle) {
-                control = [NSButton checkboxWithTitle:entry[@"title"] target:self action:@selector(settingAction:)];
-                control.state = [entry[@"checked"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
-            } else {
-                control = [NSButton buttonWithTitle:entry[@"title"] target:self action:@selector(settingAction:)];
-                control.bordered = NO;
-                NSDictionary *symbols = @{@"gateway-desktop":@"desktopcomputer",
-                    @"gateway-profile":@"terminal", @"sync":@"arrow.triangle.2.circlepath"};
-                control.image = [NSImage imageWithSystemSymbolName:symbols[op] ?: @"chevron.right" accessibilityDescription:nil];
-                control.imagePosition = NSImageLeading;
-                control.contentTintColor = NSColor.labelColor;
-            }
-            control.frame = NSMakeRect(10,row,width-20,30);
+    for (NSUInteger i=0; i<count; i++) {
+        CGFloat row = 2 + i*rowHeight;
+        if (i) {
+            NSBox *line = [[[NSBox alloc] initWithFrame:NSMakeRect(12,row,width-24,1)] autorelease];
+            line.boxType = NSBoxSeparator;
+            [card addSubview:line];
+        }
+        if (i == entries.count) {
+            label(card,@"本地识别模型",NSMakeRect(12,row+6,width-188,18),[NSFont systemFontOfSize:13],NSColor.labelColor);
+            [accessory setFrameOrigin:NSMakePoint(width-172,row+2)];
+            [card addSubview:accessory];
+            continue;
+        }
+        NSDictionary *entry = entries[i];
+        NSString *op = entry[@"action"], *name = entry[@"title"];
+        if ([op isEqual:@"gateway-toggle"] || [op isEqual:@"gateway-mask"] || [op isEqual:@"balance"]) {
+            NSSwitch *control = [[[NSSwitch alloc] initWithFrame:NSMakeRect(width-46,row+4,36,22)] autorelease];
+            control.controlSize = NSControlSizeSmall;
+            control.state = [entry[@"checked"] boolValue];
             control.identifier = op;
-            control.toolTip = entry[@"title"];
+            control.accessibilityLabel = name;
+            control.target = self;
+            control.action = @selector(settingAction:);
+            label(card,name,NSMakeRect(12,row+6,width-66,18),[NSFont systemFontOfSize:13],NSColor.labelColor);
+            [card addSubview:control];
+        } else if (op) {
+            BOOL account = [op hasPrefix:@"gateway-account:"];
+            NSButton *control = account ? [NSButton checkboxWithTitle:name target:self action:@selector(settingAction:)] :
+                [NSButton buttonWithTitle:name target:self action:@selector(settingAction:)];
+            if (account) {
+                control.imagePosition = NSImageRight;
+                control.state = [entry[@"checked"] boolValue];
+            } else {
+                control.bordered = NO;
+                control.image = [NSImage imageWithSystemSymbolName:@"chevron.right" accessibilityDescription:nil];
+                control.imagePosition = NSImageRight;
+            }
+            control.frame = NSMakeRect(10,row,width-20,rowHeight);
             control.alignment = NSTextAlignmentLeft;
             control.lineBreakMode = NSLineBreakByTruncatingTail;
+            control.identifier = op;
+            control.toolTip = name;
             [card addSubview:control];
+        } else {
+            label(card,name,NSMakeRect(12,row+6,width-24,18),[NSFont systemFontOfSize:12],NSColor.secondaryLabelColor);
         }
-        row += 35;
     }
     return NSMaxY(card.frame)+10;
 }
@@ -583,12 +606,16 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
                 if (child[@"children"]) accounts = child[@"children"];
                 else if ([op isEqual:@"gateway-mask"] || [op hasPrefix:@"privacy-"]) [privacy addObject:child];
                 else if ([op isEqual:@"gateway-desktop"] || [op isEqual:@"gateway-profile"]) [clients addObject:child];
-                else if (!child[@"separator"]) [gateway addObject:child];
+                else if ([op isEqual:@"gateway-toggle"]) {
+                    NSMutableDictionary *toggle = [[child mutableCopy] autorelease];
+                    toggle[@"title"] = status;
+                    [gateway addObject:toggle];
+                } else if (!child[@"separator"]) [gateway addObject:child];
             }
         } else if (entry[@"action"] && ![@[@"quit",@"dashboard"] containsObject:entry[@"action"]]) [other addObject:entry];
     }
-    CGFloat y = [self addSettingsGroup:status entries:gateway to:document y:0];
-    y = [self addSettingsGroup:@"参与分配的账号" entries:accounts to:document y:y];
+    CGFloat y = [self addSettingsGroup:nil entries:gateway accessory:nil to:document y:0];
+    y = [self addSettingsGroup:@"参与分配的账号" entries:accounts accessory:nil to:document y:y];
     NSMutableArray *rules = [NSMutableArray array];
     NSPopUpButton *models = [[[NSPopUpButton alloc] initWithFrame:NSMakeRect(width-172,0,162,26) pullsDown:NO] autorelease];
     [models addItemWithTitle:@"不使用模型"];
@@ -600,16 +627,12 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             if ([entry[@"checked"] boolValue]) [models selectItem:models.lastItem];
         } else [rules addObject:entry];
     }
-    y = [self addSettingsGroup:@"隐私脱敏" entries:rules to:document y:y];
-    label(document,@"本地识别模型",NSMakeRect(10,y,width-186,20),[NSFont systemFontOfSize:13],NSColor.labelColor);
-    [models setFrameOrigin:NSMakePoint(width-172,y-4)];
     models.target = self;
     models.action = @selector(selectPrivacyModel:);
     models.accessibilityLabel = @"本地识别模型";
-    [document addSubview:models];
-    y += 32;
-    y = [self addSettingsGroup:@"客户端接入" entries:clients to:document y:y];
-    y = [self addSettingsGroup:@"通用" entries:other to:document y:y];
+    y = [self addSettingsGroup:@"隐私脱敏" entries:rules accessory:models to:document y:y];
+    y = [self addSettingsGroup:@"客户端接入" entries:clients accessory:nil to:document y:y];
+    y = [self addSettingsGroup:@"通用" entries:other accessory:nil to:document y:y];
     return [self pageWithDocument:document height:y];
 }
 
