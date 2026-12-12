@@ -9,6 +9,25 @@ import (
 	"time"
 )
 
+func TestStatusPrefersFiveHours(t *testing.T) {
+	week, five := 10.0, 65.0
+	result := quotaResult{Windows: []quotaWindow{
+		{Key: "main:604800", Seconds: 604800, Used: &week},
+		{Key: "main:18000", Seconds: 18000, Used: &five},
+	}}
+	if got := statusText(result, false); got != "35%" {
+		t.Fatal(got)
+	}
+	five = 100
+	if got := statusText(result, false); got != "0%" {
+		t.Fatal(got)
+	}
+	result.Windows[1].Used = nil
+	if got := statusText(result, false); got != "90%" {
+		t.Fatal(got)
+	}
+}
+
 func TestPanelSeparatesQuotaWindowsAndMarksMissingData(t *testing.T) {
 	at := time.Date(2027, time.January, 7, 18, 49, 0, 0, time.Local)
 	usage := object{
@@ -61,7 +80,7 @@ func TestPanelLabelsLoginSeparatelyFromTopBarAccount(t *testing.T) {
 		t.Fatalf("同名账号使登录身份与展示设置混淆：%+v", panel)
 	}
 	monthly := panel.Accounts[0]
-	if monthly.FiveHour != nil || monthly.Weekly != nil || len(monthly.Other) != 1 ||
+	if statusText(controller.results["second"], false) != "79%" || monthly.FiveHour != nil || monthly.Weekly != nil || len(monthly.Other) != 1 ||
 		monthly.Other[0].Label != "月额度" || monthly.Other[0].Remaining != "79%" {
 		t.Fatalf("只有月额度时错误展示了周或五小时额度：%+v", monthly)
 	}

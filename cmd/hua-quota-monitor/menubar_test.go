@@ -143,16 +143,16 @@ func TestQuotaRequestsAndHistoryCache(t *testing.T) {
 	item := profiles[0]
 	live := client.fetch(context.Background(), item, item.Path)
 	if live.Err != nil || live.Cached || len(live.Windows) != 2 || live.Windows[0].Key != "main:18000" ||
-		live.Windows[1].Key != "main:604800" || live.Reset == nil || statusText(live, true) != "0% · 25.00 点（$1.00）" {
+		live.Windows[1].Key != "main:604800" || live.Reset == nil || statusText(live, true) != "100% · 25.00 点（$1.00）" {
 		t.Fatalf("实时结果错误：%+v", live)
 	}
 	row := panelAccountFor(item, live, item.Name)
-	if row.Summary == nil || row.Summary.Label != "周额度" || row.Summary.Remaining != statusText(live, false) {
+	if row.Summary == nil || row.Summary.Label != "5 小时" || row.Summary.Remaining != statusText(live, false) {
 		t.Fatalf("置顶账号行与菜单栏额度不一致：%+v", row.Summary)
 	}
 	failing.Store(true)
 	cached := client.fetch(context.Background(), item, item.Path)
-	if cached.Err == nil || !cached.Cached || statusText(cached, false) != "0%*" {
+	if cached.Err == nil || !cached.Cached || statusText(cached, false) != "100%*" {
 		t.Fatalf("失败时未恢复缓存：%+v", cached)
 	}
 	stale, _, err := cache.recent(item.ID, live.Observed.Add(11*time.Minute))

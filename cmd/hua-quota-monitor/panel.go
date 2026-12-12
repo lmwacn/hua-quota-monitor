@@ -99,9 +99,9 @@ func summaryWindow(windows []quotaWindow, now time.Time) *panelWindow {
 	if len(windows) == 0 {
 		return nil
 	}
-	for _, seconds := range []int{604800, 18000} {
+	for _, seconds := range []int{18000, 604800} {
 		for _, window := range windows {
-			if window.Seconds == seconds && strings.HasPrefix(window.Key, "main:") {
+			if window.Seconds == seconds && window.Used != nil && strings.HasPrefix(window.Key, "main:") {
 				summary := panelWindowFor(window, now)
 				return &summary
 			}
