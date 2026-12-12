@@ -9,7 +9,17 @@ static const CGFloat RowHeight = 96;
 static const CGFloat TileHeight = 84;
 
 
+static const NSTimeInterval PageTransitionDuration = 0.18;
+
+static CGFloat tab_position(CGFloat from, CGFloat to, NSTimeInterval start) {
+    if (start <= 0) return to;
+    CGFloat t = MIN(1, MAX(0, (NSProcessInfo.processInfo.systemUptime - start) / PageTransitionDuration));
+    return from + (to - from) * t * t * (3 - 2 * t);
+}
+
 @interface TidePageTabs : NSSegmentedControl
+@property(nonatomic) CGFloat slideFrom;
+@property(nonatomic) NSTimeInterval slideStart;
 @end
 
 @implementation TidePageTabs
@@ -18,21 +28,22 @@ static const CGFloat TileHeight = 84;
     BOOL contrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
     [[NSColor colorWithWhite:contrast ? 0.84 : 0.92 alpha:1] setFill];
     [[NSBezierPath bezierPathWithRoundedRect:track xRadius:10 yRadius:10] fill];
+    CGFloat width = NSWidth(track) / self.segmentCount;
+    BOOL rtl = self.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft;
+    CGFloat position = tab_position(self.slideFrom, self.selectedSegment, self.slideStart);
+    CGFloat origin = (rtl ? self.segmentCount - 1 - position : position) * width;
+    NSRect tileFrame = NSInsetRect(NSMakeRect(origin, NSMinY(track), width, NSHeight(track)), 2, 2);
+    NSBezierPath *tile = [NSBezierPath bezierPathWithRoundedRect:tileFrame xRadius:8 yRadius:8];
+    [NSColor.whiteColor setFill];
+    [tile fill];
+    if (contrast) {
+        [NSColor.secondaryLabelColor setStroke];
+        [tile stroke];
+    }
     for (NSInteger index = 0; index < self.segmentCount; index++) {
-        CGFloat width = NSWidth(track) / self.segmentCount;
-        NSInteger position = self.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft
-            ? self.segmentCount - 1 - index : index;
-        NSRect segment = NSMakeRect(position * width, NSMinY(track), width, NSHeight(track));
+        CGFloat x = (rtl ? self.segmentCount - 1 - index : index) * width;
+        NSRect segment = NSMakeRect(x, NSMinY(track), width, NSHeight(track));
         BOOL selected = self.selectedSegment == index;
-        if (selected) {
-            [NSColor.whiteColor setFill];
-            NSBezierPath *tile = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(segment, 2, 2) xRadius:8 yRadius:8];
-            [tile fill];
-            if (contrast) {
-                [NSColor.secondaryLabelColor setStroke];
-                [tile stroke];
-            }
-        }
         NSDictionary *attributes = @{
             NSFontAttributeName: [NSFont systemFontOfSize:13 weight:selected ? NSFontWeightSemibold : NSFontWeightRegular],
             NSForegroundColorAttributeName: selected ? NSColor.labelColor : NSColor.secondaryLabelColor
@@ -265,6 +276,8 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     id _globalMonitor;
     BOOL _trackingMenu;
     BOOL _settingsPage;
+    CGFloat _slideFrom;
+    NSTimeInterval _slideStart;
     CGFloat _quotaOffset;
     CGFloat _settingsOffset;
     NSString *_switchTarget;
@@ -390,6 +403,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 - (void)popoverDidClose:(NSNotification *)notification {
     [self stopOutsideMonitoring];
     _scroll = nil;
+    _slideStart = 0;
     _settingsPage = NO;
     _settingsOffset = 0;
     [self cancelSwitch:nil];
@@ -432,12 +446,14 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     [self cancelSwitch:nil];
     if (_settingsPage) _settingsOffset = _scroll.contentView.bounds.origin.y;
     else _quotaOffset = _scroll.contentView.bounds.origin.y;
+    _slideFrom = tab_position(_slideFrom, _settingsPage ? 1 : 0, _slideStart);
+    _slideStart = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 0 : NSProcessInfo.processInfo.systemUptime;
     _settingsPage = settings;
     [self rebuildAtOffset:settings ? _settingsOffset : _quotaOffset];
     if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
         _scroll.alphaValue = 0;
         [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-            context.duration = 0.16;
+            context.duration = PageTransitionDuration;
             _scroll.animator.alphaValue = 1;
         } completionHandler:nil];
     }
@@ -446,13 +462,23 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 - (void)addNavigationTo:(NSView *)content {
     label(content, @"Tide", NSMakeRect(PanelInset + 3, 10, 56, 21),
           [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold], NSColor.labelColor);
-    NSSegmentedControl *tabs = [TidePageTabs segmentedControlWithLabels:@[@"额度", @"设置"]
+    TidePageTabs *tabs = [TidePageTabs segmentedControlWithLabels:@[@"额度", @"设置"]
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(selectPage:)];
     tabs.segmentStyle = NSSegmentStyleRounded;
     CGFloat width = PanelWidth - 2 * PanelInset;
     tabs.frame = NSMakeRect(PanelInset, 37, width, 28);
     tabs.segmentDistribution = NSSegmentDistributionFillEqually;
     tabs.selectedSegment = _settingsPage ? 1 : 0;
+    tabs.slideStart = _slideStart;
+    tabs.slideFrom = _slideFrom;
+    if (_slideStart > 0 && NSProcessInfo.processInfo.systemUptime < _slideStart + PageTransitionDuration) {
+        NSTimer *timer = [NSTimer timerWithTimeInterval:1.0 / 60 repeats:YES block:^(NSTimer *tick) {
+            tabs.needsDisplay = YES;
+            if (!tabs.window || NSProcessInfo.processInfo.systemUptime >= tabs.slideStart + PageTransitionDuration)
+                [tick invalidate];
+        }];
+        [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+    }
     tabs.accessibilityLabel = @"Tide 页面";
     [content addSubview:tabs];
     NSButton *reload = toolbar_button(content, @"arrow.clockwise", @"刷新所有账号", PanelWidth - 39,
