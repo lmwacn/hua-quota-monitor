@@ -87,6 +87,7 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		trace.interrupted = trace.interrupted || r.Context().Err() != nil
 		trace.Status = fmt.Sprintf("HTTP %d · %s", trace.Code, trace.Duration)
 		if trace.interrupted {
+			trace.Tokens = nil
 			trace.Status = "已中断 · " + trace.Duration
 		}
 		g.notifyRoute(trace)
@@ -383,7 +384,7 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 	success := response.StatusCode >= 200 && response.StatusCode < 300
 	compact := r.URL.Path == "/v1/responses/compact"
 	if compact && success {
-		result, err := compactResponse(response.Body, body)
+		result, err := compactResponse(response.Body, body, trace)
 		if err != nil {
 			gatewayError(w, 502, "上游未返回完整的压缩结果")
 			return false
@@ -408,14 +409,14 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 	w.Header().Set("Content-Type", response.Header.Get("Content-Type"))
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(response.StatusCode)
-	verify := success && !compact && g.verified != nil && r.Header.Get("X-Tide-Source") == "managed"
+	measure := success && !compact
 	var events responseEvents
 	stream := http.NewResponseController(w)
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := response.Body.Read(buf)
 		if n > 0 {
-			if verify {
+			if measure {
 				events.feed(buf[:n])
 			}
 			if written, e := w.Write(buf[:n]); e != nil || written != n {
@@ -432,8 +433,11 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 			break
 		}
 	}
-	if verify && !trace.interrupted && r.Context().Err() == nil && events.completed() {
-		g.verified()
+	if measure && !trace.interrupted && r.Context().Err() == nil && events.completed() {
+		trace.Tokens = events.tokens()
+		if g.verified != nil && r.Header.Get("X-Tide-Source") == "managed" {
+			g.verified()
+		}
 	}
 	return false
 }

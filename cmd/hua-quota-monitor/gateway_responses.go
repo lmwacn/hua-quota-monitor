@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"time"
 )
 
 // ChatGPT 账号通过固定的 Responses 接口压缩，触发项只追加在脱敏后的输入中。
@@ -31,12 +32,14 @@ func compactRequest(body []byte) ([]byte, error) {
 
 // 仅保留当前 SSE 行和完成事件，超长事件不影响普通请求的流式转发。
 type responseEvents struct {
-	line     []byte
-	response json.RawMessage
-	invalid  bool
+	first, last, received time.Time
+	line                  []byte
+	response              json.RawMessage
+	invalid               bool
 }
 
 func (s *responseEvents) feed(chunk []byte) {
+	s.received = time.Now()
 	for len(chunk) > 0 && !s.invalid {
 		part, rest, end := bytes.Cut(chunk, []byte{'\n'})
 		if len(s.line)+len(part) > gatewayBodyLimit {
@@ -63,6 +66,7 @@ func (s *responseEvents) readLine() {
 	}
 	var event struct {
 		Type     string
+		Delta    json.RawMessage
 		Response json.RawMessage
 	}
 	if json.Unmarshal(line, &event) != nil {
@@ -70,6 +74,13 @@ func (s *responseEvents) readLine() {
 		return
 	}
 	switch event.Type {
+	case "response.output_text.delta", "response.function_call_arguments.delta", "response.custom_tool_call_input.delta", "response.refusal.delta":
+		if len(event.Delta) > 2 && event.Delta[0] == '"' {
+			if s.first.IsZero() {
+				s.first = s.received
+			}
+			s.last = s.received
+		}
 	case "response.completed":
 		s.response = event.Response
 	case "response.failed", "response.incomplete", "error":
@@ -85,7 +96,7 @@ func (s *responseEvents) completed() bool {
 	return !s.invalid && json.Unmarshal(s.response, &response) == nil && response.ID != "" && response.Status == "completed"
 }
 
-func compactResponse(stream io.Reader, body []byte) ([]byte, error) {
+func compactResponse(stream io.Reader, body []byte, trace *routeEntry) ([]byte, error) {
 	var events responseEvents
 	buf := make([]byte, 32<<10)
 	for {
@@ -137,5 +148,6 @@ func compactResponse(stream io.Reader, body []byte) ([]byte, error) {
 	}
 	response.Object = "response.compaction"
 	response.Output = output
+	trace.Tokens = events.tokens()
 	return json.Marshal(response)
 }

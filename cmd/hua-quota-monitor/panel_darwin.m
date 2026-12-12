@@ -956,14 +956,24 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     if (problem) hint = connection[@"problem"];
     label(client,hint,NSMakeRect(12,34,width-24,18),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor).toolTip = hint;
     NSDictionary *stats = panel[@"stats"];
-    NSArray *values = @[[stats[@"count"] stringValue] ?: @"0",stats[@"success"] ?: @"—",stats[@"average"] ?: @"—"];
-    NSArray *titles = @[@"今日请求",@"HTTP 成功率",@"平均耗时"];
+    NSDictionary *tokens = stats[@"tokens"];
+    NSInteger samples = [tokens[@"samples"] integerValue];
+    NSArray *values = @[[stats[@"count"] stringValue] ?: @"0",stats[@"success"] ?: @"—",stats[@"average"] ?: @"—",
+        samples ? [tokens[@"input"] stringValue] : @"—",samples ? [tokens[@"output"] stringValue] : @"—",tokens[@"speed"] ?: @"—"];
+    NSArray *titles = @[@"今日请求",@"HTTP 成功率",@"平均耗时",@"输入 Token",@"输出 Token",@"平均 Token/s"];
+    NSString *speedHint = @"估算生成速度，按非推理输出 Token 数除以首末输出片段间隔。仅统计可测速的请求。";
+    NSString *totalHint = [NSString stringWithFormat:@"今日有 %ld 次请求返回用量，合计 %lld Token（含推理）",(long)samples,
+        [tokens[@"input"] longLongValue]+[tokens[@"output"] longLongValue]];
     CGFloat column = width/3;
-    for (NSInteger i=0;i<3;i++) {
-        label(document,values[i],NSMakeRect(i*column,215,column,21),[NSFont monospacedDigitSystemFontOfSize:16 weight:NSFontWeightSemibold],NSColor.labelColor).alignment = NSTextAlignmentCenter;
-        label(document,titles[i],NSMakeRect(i*column,240,column,16),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor).alignment = NSTextAlignmentCenter;
+    for (NSInteger i=0;i<6;i++) {
+        CGFloat left = i%3*column, top = 215+i/3*48;
+        NSTextField *number = label(document,values[i],NSMakeRect(left,top,column,21),[NSFont monospacedDigitSystemFontOfSize:[values[i] length]>9 ? 12 : 16 weight:NSFontWeightSemibold],NSColor.labelColor);
+        number.alignment = NSTextAlignmentCenter;
+        NSTextField *caption = label(document,titles[i],NSMakeRect(left,top+23,column,16),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor);
+        caption.alignment = NSTextAlignmentCenter;
+        if (i>=3) number.toolTip = caption.toolTip = i==5 ? speedHint : totalHint;
     }
-    CGFloat y = 266;
+    CGFloat y = 311;
     if ([stats[@"warning"] length]) {
         label(document,stats[@"warning"],NSMakeRect(6,y,width-12,17),[NSFont systemFontOfSize:11],NSColor.systemRedColor);
         y += 21;
@@ -1002,8 +1012,20 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         label(document,path,NSMakeRect(20,y+26,width-160,17),[NSFont systemFontOfSize:12],NSColor.labelColor);
         label(document,route[@"status"],NSMakeRect(width-140,y+26,133,17),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor).alignment = NSTextAlignmentRight;
         y += 48;
+        NSDictionary *usage = route[@"tokens"];
+        if (usage) {
+            NSString *counts = [NSString stringWithFormat:@"输入 %@  ·  输出 %@",usage[@"input"],usage[@"output"]];
+            NSString *speed = [NSString stringWithFormat:@"%@ Token/s",usage[@"speed"] ?: @"—"];
+            label(document,counts,NSMakeRect(20,y-3,width-135,17),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor).toolTip = counts;
+            NSTextField *rate = label(document,speed,NSMakeRect(width-112,y-3,105,17),[NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium],NSColor.secondaryLabelColor);
+            rate.alignment = NSTextAlignmentRight;
+            rate.toolTip = speedHint;
+            y += 19;
+        }
         if (expanded) {
             NSString *text = [NSString stringWithFormat:@"#%@  %@\n%@\n隐私脱敏 · %@",route[@"id"],route[@"strategy"] ?: @"尚未分配",path,route[@"privacy"] ?: @"尚未检测"];
+            if (usage) text = [text stringByAppendingFormat:@"\n合计 %lld Token · 推理 %lld",
+                [usage[@"input"] longLongValue]+[usage[@"output"] longLongValue],[usage[@"reasoning"] longLongValue]];
             NSTextField *info = [NSTextField wrappingLabelWithString:text];
             info.font = [NSFont systemFontOfSize:12];
             info.textColor = NSColor.secondaryLabelColor;

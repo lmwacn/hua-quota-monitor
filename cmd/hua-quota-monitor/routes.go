@@ -16,10 +16,11 @@ const routeLimit = 100
 var routeSequence atomic.Uint64
 
 type routeEntry struct {
-	Strategy    string `json:"strategy"`
-	Privacy     string `json:"privacy"`
-	Code        int    `json:"code"`
-	Duration    string `json:"duration"`
+	Tokens      *tokenStats `json:"tokens,omitempty"`
+	Strategy    string      `json:"strategy"`
+	Privacy     string      `json:"privacy"`
+	Code        int         `json:"code"`
+	Duration    string      `json:"duration"`
 	elapsed     time.Duration
 	interrupted bool
 	ID          uint64   `json:"id"`

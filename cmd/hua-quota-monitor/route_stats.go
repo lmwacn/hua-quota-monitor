@@ -12,14 +12,16 @@ import (
 )
 
 type routeStats struct {
-	Count   int    `json:"count"`
-	Success string `json:"success"`
-	Average string `json:"average"`
-	Warning string `json:"warning,omitempty"`
+	Tokens  tokenStats `json:"tokens"`
+	Count   int        `json:"count"`
+	Success string     `json:"success"`
+	Average string     `json:"average"`
+	Warning string     `json:"warning,omitempty"`
 }
 
 // 只持久化当日汇总值，原始请求及账号明细留在进程内。
 type dailyRoutes struct {
+	Tokens      tokenStats    `json:"tokens"`
 	Date        string        `json:"date"`
 	Count       int           `json:"count"`
 	Success     int           `json:"success"`
@@ -64,6 +66,9 @@ func (d *dailyRoutes) record(root string, now time.Time, entry routeEntry) {
 	d.Total += entry.elapsed
 	if !entry.interrupted && entry.Code >= 200 && entry.Code < 300 {
 		d.Success++
+		if entry.Tokens != nil {
+			d.Tokens.add(entry.Tokens)
+		}
 	}
 	if root == "" || d.readFailed {
 		return
@@ -78,7 +83,8 @@ func (d *dailyRoutes) record(root string, now time.Time, entry routeEntry) {
 func (c *menuController) routeStatsLocked() routeStats {
 	d := &c.gateway.daily
 	d.load(c.store.root, time.Now())
-	stats := routeStats{Count: d.Count, Success: "—", Average: "—"}
+	stats := routeStats{Tokens: d.Tokens, Count: d.Count, Success: "—", Average: "—"}
+	stats.Tokens.Speed = stats.Tokens.rate()
 	if d.Count > 0 {
 		stats.Success = fmt.Sprintf("%.1f%%", float64(d.Success)*100/float64(d.Count))
 		stats.Average = formatRouteDuration(d.Total / time.Duration(d.Count))
