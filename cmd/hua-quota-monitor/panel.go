@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ type panelWindow struct {
 }
 
 type panelAccount struct {
+	RouteEnabled *bool         `json:"route_enabled,omitempty"`
 	Name         string        `json:"name"`
 	Label        string        `json:"label"`
 	Plan         string        `json:"plan,omitempty"`
@@ -178,6 +180,10 @@ func (c *menuController) panelModelLocked(selected string, additions, settings [
 		}
 		panel.HasError = panel.HasError || result.Err != nil
 		account := panelAccountFor(item, result, selected)
+		if item.ID != "" {
+			enabled := slices.Contains(c.gateway.settings.Accounts, item.ID)
+			account.RouteEnabled = &enabled
+		}
 		account.ResumeAuth = c.loginTarget != "" && c.loginTarget == item.Name && c.loginURL != ""
 		panel.Accounts = append(panel.Accounts, account)
 	}

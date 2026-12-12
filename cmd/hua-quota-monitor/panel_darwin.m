@@ -870,7 +870,8 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         CGFloat tileWidth = dual ? (width - 18) / 2 : width - 12;
         CGFloat moreX = active && !needsAuth && !resumeAuth ? width - 36 : width - 108;
         CGFloat right = moreX - 3;
-        CGFloat headingWidth = right - left - 21;
+        BOOL canRoute = account[@"route_enabled"] != nil;
+        CGFloat headingWidth = right - left - 21 - (canRoute ? 24 : 0);
         NSFont *planFont = [NSFont systemFontOfSize:10 weight:NSFontWeightMedium];
         CGFloat planWidth = plan.length ? MIN(76, ceil([plan sizeWithAttributes:@{NSFontAttributeName:planFont}].width) + 14) : 0;
         NSFont *nameFont = [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
@@ -894,6 +895,24 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             [row addSubview:badge];
             label(badge, plan, badge.bounds, planFont, tint).alignment = NSTextAlignmentCenter;
             nextX += planWidth + 2;
+        }
+        if (canRoute) {
+            BOOL included = [account[@"route_enabled"] boolValue];
+            NSString *title = [NSString stringWithFormat:@"%@%@本地路由", name, included ? @"：移出" : @"：加入"];
+            NSImage *icon = [NSImage imageWithSystemSymbolName:@"arrow.triangle.branch" accessibilityDescription:nil];
+            NSButton *route = [NSButton buttonWithImage:icon target:self action:@selector(settingAction:)];
+            [route setButtonType:NSButtonTypePushOnPushOff];
+            route.state = included;
+            route.bordered = NO;
+            route.frame = NSMakeRect(nextX+21,top-1,23,22);
+            route.wantsLayer = YES;
+            route.layer.cornerRadius = 5;
+            route.layer.backgroundColor = [(included ? NSColor.controlAccentColor : NSColor.secondaryLabelColor) colorWithAlphaComponent:0.1].CGColor;
+            route.contentTintColor = included ? NSColor.controlAccentColor : NSColor.secondaryLabelColor;
+            route.identifier = [@"gateway-account:" stringByAppendingString:row.identifier];
+            route.accessibilityLabel = [NSString stringWithFormat:@"%@的本地路由",name];
+            route.toolTip = title;
+            [row addSubview:route];
         }
         NSString *emptyCaption = [account[@"unavailable"] boolValue] ? @"额度暂不可用" : @"暂无额度";
         NSString *summary = quota_tile(row, account[@"summary"], NSMakeRect(width - tileWidth - 6, tileY, tileWidth, tileHeight), !dual, emptyCaption);
