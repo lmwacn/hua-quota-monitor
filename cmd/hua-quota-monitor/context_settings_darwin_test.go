@@ -9,7 +9,11 @@ import (
 	"testing"
 )
 
-func TestContextSettingsPanel(t *testing.T) {
+func TestContextSettingsPanel(t *testing.T) { runAppKitTest(t, "context_settings") }
+func TestEditShortcuts(t *testing.T)        { runAppKitTest(t, "edit_shortcuts") }
+
+func runAppKitTest(t *testing.T, name string) {
+	t.Helper()
 	if os.Getenv("TIDE_TEST_APPKIT") != "1" {
 		t.Skip("设置 TIDE_TEST_APPKIT=1 在 macOS 图形会话中运行")
 	}
@@ -17,13 +21,13 @@ func TestContextSettingsPanel(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "_cgo_export.h"), []byte("void quotaMenuAction(char *action);\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	binary := filepath.Join(dir, "context_settings")
+	binary := filepath.Join(dir, name)
 	cmd := exec.Command("clang", "-I.", "-I"+dir, "-framework", "Cocoa", "-framework", "QuartzCore",
-		"testdata/context_settings.m", "-o", binary)
+		"testdata/"+name+".m", "-o", binary)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("编译设置面板失败 %v\n%s", err, out)
+		t.Fatalf("编译 AppKit 控件失败 %v\n%s", err, out)
 	}
 	if out, err := exec.Command(binary).CombinedOutput(); err != nil {
-		t.Fatalf("验证设置面板失败 %v\n%s", err, out)
+		t.Fatalf("验证 AppKit 控件失败 %v\n%s", err, out)
 	}
 }

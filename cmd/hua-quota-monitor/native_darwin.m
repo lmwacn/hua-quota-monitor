@@ -132,8 +132,9 @@ int confirm_restart_desktop_server(void) {
 
 char *read_text(const char *title, const char *initial) {
     NSAlert *dialog = alert(string(title), @"");
-    NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 280, 24)];
+    NSTextField *field = [[TideTextField alloc] initWithFrame:NSMakeRect(0, 0, 280, 24)];
     field.stringValue = string(initial);
+    field.accessibilityLabel = dialog.messageText;
     dialog.accessoryView = field;
     [dialog.window setInitialFirstResponder:field];
     [field release];

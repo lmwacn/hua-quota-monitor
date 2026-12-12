@@ -2,6 +2,37 @@
 #import "panel.h"
 #include "_cgo_export.h"
 
+// 菜单栏应用没有标准“编辑”菜单，交给正在编辑此字段的系统文本编辑器处理。
+static BOOL editShortcut(NSTextField *field, NSEvent *event) {
+    NSText *editor = field.currentEditor;
+    NSEventModifierFlags flags = event.modifierFlags & (NSEventModifierFlagCommand |
+        NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl);
+    if (editor && editor == field.window.firstResponder && event.type == NSEventTypeKeyDown &&
+        flags == NSEventModifierFlagCommand) {
+        NSString *key = event.charactersIgnoringModifiers.lowercaseString;
+        if ([key isEqualToString:@"a"]) { [editor selectAll:field]; return YES; }
+        if ([key isEqualToString:@"c"]) { [editor copy:field]; return YES; }
+        if (field.editable && [key isEqualToString:@"x"]) { [editor cut:field]; return YES; }
+        if (field.editable && [key isEqualToString:@"v"]) { [editor paste:field]; return YES; }
+    }
+    return NO;
+}
+
+@implementation TideTextField
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    return editShortcut(self, event) || [super performKeyEquivalent:event];
+}
+@end
+
+@interface TideSearchField : NSSearchField
+@end
+
+@implementation TideSearchField
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    return editShortcut(self, event) || [super performKeyEquivalent:event];
+}
+@end
+
 static const CGFloat PanelWidth = 360;
 static const CGFloat PanelInset = 11;
 static const CGFloat AccountsTop = 76;
@@ -655,7 +686,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
           [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold], NSColor.labelColor);
     if (_page == 0 && self.accounts.count >= 5) {
         if (!_search) {
-            _search = [[NSSearchField alloc] initWithFrame:NSMakeRect(65,8,145,23)];
+            _search = [[TideSearchField alloc] initWithFrame:NSMakeRect(65,8,145,23)];
             _search.placeholderString = @"搜索账号";
             _search.delegate = self;
             _search.accessibilityLabel = @"搜索账号名称或套餐";
@@ -947,7 +978,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     NSAlert *dialog = [[[NSAlert alloc] init] autorelease];
     dialog.messageText = @"压缩模型";
     dialog.informativeText = @"输入模型 ID，仅用于自动生成摘要。留空则跟随当前模型。";
-    NSTextField *input = [[[NSTextField alloc] initWithFrame:NSMakeRect(0,0,260,24)] autorelease];
+    NSTextField *input = [[[TideTextField alloc] initWithFrame:NSMakeRect(0,0,260,24)] autorelease];
     input.stringValue = _model[@"panel"][@"compression_model"] ?: @"";
     input.accessibilityLabel = @"压缩模型 ID";
     input.placeholderString = @"跟随当前模型";
