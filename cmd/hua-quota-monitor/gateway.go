@@ -333,6 +333,14 @@ func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []by
 				}
 			}
 		}
+		// 接管前的原生会话没有网关绑定。不可重放的内容只走已验证的当前登录，
+		// 仍须满足参与路由、额度及冷却条件，不能轮询其他账号。
+		if a.ID == "" && native && bound && previous.Account == "" && len(tried) == 0 {
+			if login, _ := r.Context().Value(nativeLoginKey{}).(string); login != "" {
+				a, _ = g.reserve(gatewayRoute{Account: login}, true, tried)
+				strategy = "原登录续接"
+			}
+		}
 		if len(tried) == 0 {
 			trace.Strategy = strategy
 		} else {
@@ -342,7 +350,11 @@ func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []by
 			if bound {
 				if previous.Account == "" {
 					trace.Strategy = "缺少原会话绑定"
-					gatewayError(w, 409, "缺少原账号绑定，无法续接服务端引用或加密摘要，请回原线路继续")
+					if native {
+						gatewayError(w, 409, "缺少原账号绑定，当前登录账号不可用，请检查参与路由、登录和额度")
+					} else {
+						gatewayError(w, 409, "缺少原账号绑定，无法续接服务端引用或加密摘要，请回原线路继续")
+					}
 				} else {
 					gatewayError(w, 409, "原会话账号不可用，请检查参与路由、登录和额度")
 				}
@@ -440,11 +452,6 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 		response.Body = io.NopCloser(bytes.NewReader(result))
 		response.Header.Set("Content-Type", "application/json")
 	}
-	if success && session != "" {
-		if err := g.rememberSession(session, a.ID, replay); err != nil {
-			trace.Strategy += " · 会话绑定未能保存"
-		}
-	}
 	w.Header().Set("Content-Type", response.Header.Get("Content-Type"))
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(response.StatusCode)
@@ -472,17 +479,26 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 			break
 		}
 	}
-	if measure && !trace.interrupted && r.Context().Err() == nil {
-		native := strings.HasPrefix(r.URL.Path, nativePrefix+"/")
+	if !success || trace.interrupted || r.Context().Err() != nil {
+		return false
+	}
+	native := strings.HasPrefix(r.URL.Path, nativePrefix+"/")
+	// 原生响应可能在 HTTP 200 后返回失败事件，不能把试探账号写成会话归属。
+	if measure {
 		if !events.completed() {
 			if native {
 				trace.interrupted = true
 			}
-			return false
+		} else {
+			trace.Tokens = events.tokens()
+			if g.verified != nil && native {
+				g.verified()
+			}
 		}
-		trace.Tokens = events.tokens()
-		if g.verified != nil && native {
-			g.verified()
+	}
+	if !trace.interrupted && session != "" {
+		if err := g.rememberSession(session, a.ID, replay); err != nil {
+			trace.Strategy += " · 会话绑定未能保存"
 		}
 	}
 	return false

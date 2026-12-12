@@ -18,6 +18,8 @@ import (
 
 const nativePrefix = "/native/v1"
 
+type nativeLoginKey struct{}
+
 func (g *modelGateway) reportNativeFailure(code int) {
 	if g.nativeFailed != nil {
 		g.nativeFailed(code)
@@ -54,7 +56,8 @@ func (g *modelGateway) nativeRequest(w http.ResponseWriter, r *http.Request) *ht
 		return nil
 	}
 	// 重新构造白名单头，原始登录信息不进入请求分配或模型转发。
-	req := r.Clone(r.Context())
+	// 仅传递经本机凭据核验的登录身份摘要，不信任客户端自报的路由账号。
+	req := r.Clone(context.WithValue(r.Context(), nativeLoginKey{}, g.accountHash(auth.ID)))
 	req.Header = make(http.Header)
 	req.Header["Content-Encoding"] = r.Header.Values("Content-Encoding")
 	for _, name := range []string{"Session-Id", "Session_id", "Thread-Id"} {

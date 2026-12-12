@@ -27,7 +27,7 @@ func TestSessionReplayAndRestart(t *testing.T) {
 			}
 			calls <- captured{r.Header.Get("ChatGPT-Account-Id"), string(data)}
 			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n")
+			fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_test\",\"status\":\"completed\"}}\n\n")
 		})
 		if err := g.loadSessions(path); err != nil {
 			t.Fatal(err)
@@ -119,7 +119,7 @@ func TestSessionRetryOnQuotaLimit(t *testing.T) {
 			t.Error("换号时误传密文或遗漏工具结果")
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n")
+		fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_test\",\"status\":\"completed\"}}\n\n")
 	})
 	for _, body := range []string{`{"input":"start"}`, strings.Replace(sessionHistory, `"next"`, `[{"type":"input_text","text":"next"}]`, 1)} {
 		if w := nativeCall(g, "POST", "/responses", strings.NewReader(body), nil); w.Code != 200 {
@@ -128,5 +128,64 @@ func TestSessionRetryOnQuotaLimit(t *testing.T) {
 	}
 	if len(calls) != 3 || <-calls != "alpha" || <-calls != "alpha" || <-calls != "beta" {
 		t.Fatal("应先沿用原账号，确认额度不足后再切换")
+	}
+}
+
+func TestNativeUnboundCompaction(t *testing.T) {
+	const body = `{"input":[{"type":"compaction","encrypted_content":"sealed-summary"},{"role":"user","content":"next"}]}`
+	calls := make(chan string, 4)
+	g := newNativeGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		calls <- r.Header.Get("ChatGPT-Account-Id")
+		if !strings.Contains(string(b), "sealed-summary") || r.Header.Get("Authorization") != "Bearer fake-client" {
+			t.Error("未原样保留压缩摘要或登录身份")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_test\",\"status\":\"completed\"}}\n\n")
+	})
+	pool := g.accounts
+	g.accounts = func() []routeAccount {
+		return append(pool(), routeAccount{profile: profile{ID: "fake-tide", Path: g.nativeAuthFile}, remaining: 1})
+	}
+	send := func() int {
+		return nativeCall(g, "POST", "/responses", strings.NewReader(body), func(r *http.Request) { r.Header.Del("ChatGPT-Account-Id") }).Code
+	}
+	if code := send(); code != 200 || len(calls) != 1 || <-calls != "fake-tide" {
+		t.Fatal("未使用已验证的登录账号续接", code)
+	}
+	_, session, _, _ := prepareModelRequest([]byte(body), nil, "private-session")
+	if g.previousRoute(session).Account != g.accountHash("fake-tide") {
+		t.Fatal("续接后未绑定")
+	}
+	if err := g.rememberSession(session, "unavailable", false); err != nil {
+		t.Fatal(err)
+	}
+	if code := send(); code != 409 || len(calls) != 0 {
+		t.Fatal("不得覆盖已有绑定", code)
+	}
+	g.mu.Lock()
+	delete(g.sessions, session)
+	g.mu.Unlock()
+	g.backoff("fake-tide", time.Hour)
+	if code := send(); code != 409 || len(calls) != 0 {
+		t.Fatal("冷却时不得把摘要转给其他账号", code)
+	}
+}
+
+func TestNativeFailedContinuationDoesNotBind(t *testing.T) {
+	for _, event := range []string{"response.failed", "response.created", "response.incomplete"} {
+		t.Run(event, func(t *testing.T) {
+			g := newNativeGateway(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(w, "data: {\"type\":%q}\n\n", event)
+			})
+			g.accounts = func() []routeAccount {
+				return []routeAccount{{profile: profile{ID: "fake-tide", Path: g.nativeAuthFile}, remaining: 1}}
+			}
+			w := nativeCall(g, "POST", "/responses", strings.NewReader(`{"input":[{"type":"compaction","encrypted_content":"sealed"}]}`), nil)
+			if w.Code != 200 || !strings.Contains(w.Body.String(), event) || len(g.sessions) != 0 {
+				t.Fatal("失败流不应绑定登录账号", w.Code)
+			}
+		})
 	}
 }
