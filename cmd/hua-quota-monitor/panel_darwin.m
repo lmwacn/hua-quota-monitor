@@ -455,7 +455,8 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         return old[key] != next[key] && ![old[key] isEqual:next[key]];
     };
     BOOL routesChanged = changed(@"routes") || changed(@"stats") || changed(@"available") ||
-        changed(@"participating") || changed(@"weighted") || changed(@"round_robin");
+        changed(@"participating") || changed(@"weighted") || changed(@"round_robin") ||
+        changed(@"portable_summary") || changed(@"local_recovery");
     BOOL quotaChanged = changed(@"weighted") || changed(@"gateway_running") || changed(@"accounts") || changed(@"updated") || changed(@"account_busy") || changed(@"has_error") || changed(@"additions") || changed(@"switch_message");
     BOOL settingsChanged = changed(@"settings") || changed(@"preferences") || changed(@"installing");
     BOOL updatingChanged = changed(@"takeover") || changed(@"updating") || changed(@"notice") || changed(@"gateway_running") || changed(@"gateway_error");
@@ -727,7 +728,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://github.com/lmwacn/codex-tide"]];
         return;
     }
-    if ([operation isEqual:@"takeover-on"] || [operation isEqual:@"takeover-off"] || [operation hasPrefix:@"startup-"] || [operation hasPrefix:@"gateway-account:"] || [@[@"gateway-toggle",@"gateway-mask",@"gateway-summary",@"balance"] containsObject:operation])
+    if ([operation isEqual:@"takeover-on"] || [operation isEqual:@"takeover-off"] || [operation hasPrefix:@"startup-"] || [operation hasPrefix:@"gateway-account:"] || [@[@"gateway-toggle",@"gateway-mask",@"gateway-summary",@"gateway-recovery",@"balance"] containsObject:operation])
         sender.state = sender.state == NSControlStateValueOn ? NSControlStateValueOff : NSControlStateValueOn;
     quotaMenuAction((char *)operation.UTF8String);
 }
@@ -983,23 +984,33 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         again.contentTintColor = NSColor.controlAccentColor;
         again.font = [NSFont systemFontOfSize:12];
     }
-    CGFloat summaryTop = NSMaxY(note.frame)+9;
-    NSBox *summaryLine = [[[NSBox alloc] initWithFrame:NSMakeRect(12,summaryTop,width-24,1)] autorelease];
-    summaryLine.boxType = NSBoxSeparator;
-    [client addSubview:summaryLine];
-    label(client,@"跨账号摘要",NSMakeRect(12,summaryTop+8,width-76,20),[NSFont boldSystemFontOfSize:14],NSColor.labelColor);
-    NSString *summaryHint = @"原生压缩时额外生成一份摘要，会消耗额度";
-    label(client,summaryHint,NSMakeRect(12,summaryTop+30,width-76,17),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor);
-    NSSwitch *portable = [[[NSSwitch alloc] initWithFrame:NSMakeRect(width-52,summaryTop+15,40,24)] autorelease];
-    portable.identifier = @"gateway-summary";
-    portable.accessibilityLabel = @"跨账号摘要";
-    portable.accessibilityHelp = summaryHint;
-    portable.state = [panel[@"portable_summary"] boolValue];
-    portable.enabled = !busy;
-    portable.target = self;
-    portable.action = @selector(settingAction:);
-    [client addSubview:portable];
-    [client setFrameSize:NSMakeSize(width,summaryTop+55)];
+    CGFloat (^addOption)(CGFloat, NSString *, NSString *, NSString *, NSString *, BOOL) =
+        ^CGFloat(CGFloat top, NSString *title, NSString *detail, NSString *hintText, NSString *operation, BOOL enabled) {
+        NSBox *line = [[[NSBox alloc] initWithFrame:NSMakeRect(12,top,width-24,1)] autorelease];
+        line.boxType = NSBoxSeparator;
+        [client addSubview:line];
+        NSTextField *heading = label(client,title,NSMakeRect(12,top+8,width-76,20),[NSFont boldSystemFontOfSize:14],NSColor.labelColor);
+        if (detail.length) {
+            CGFloat left = NSMinX(heading.frame)+ceil(heading.intrinsicContentSize.width)+6;
+            label(client,detail,NSMakeRect(left,top+10,width-left-64,17),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor);
+        }
+        label(client,hintText,NSMakeRect(12,top+30,width-76,17),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor);
+        NSSwitch *control = [[[NSSwitch alloc] initWithFrame:NSMakeRect(width-52,top+15,40,24)] autorelease];
+        control.identifier = operation;
+        control.accessibilityLabel = title;
+        control.accessibilityHelp = detail.length ? [NSString stringWithFormat:@"%@，%@",hintText,detail] : hintText;
+        control.state = enabled;
+        control.enabled = !busy;
+        control.target = self;
+        control.action = @selector(settingAction:);
+        [client addSubview:control];
+        return top+55;
+    };
+    CGFloat nextTop = addOption(NSMaxY(note.frame)+9,@"跨账号摘要",nil,@"原生压缩时额外生成一份摘要，会消耗额度",
+                                @"gateway-summary",[panel[@"portable_summary"] boolValue]);
+    CGFloat bottom = addOption(nextTop,@"本地历史恢复",@"不额外调用模型",@"将本机可见对话摘要随请求发给参与账号",
+                               @"gateway-recovery",[panel[@"local_recovery"] boolValue]);
+    [client setFrameSize:NSMakeSize(width,bottom)];
     CGFloat statsTop = NSMaxY(client.frame)+13;
     NSDictionary *stats = panel[@"stats"];
     NSDictionary *tokens = stats[@"tokens"];

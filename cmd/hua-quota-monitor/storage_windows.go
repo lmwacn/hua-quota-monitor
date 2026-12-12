@@ -24,11 +24,19 @@ func plainDirectory(info os.FileInfo) bool {
 func secureDirectory(string) error { return nil }
 
 func openStoreFile(path string, lock bool) (*os.File, error) {
+	return openSharedFile(path, lock, false)
+}
+func openRollout(path string) (*os.File, error) { return openSharedFile(path, false, true) }
+
+func openSharedFile(path string, lock, allowWriter bool) (*os.File, error) {
 	name, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
 	}
 	access, creation, share := uint32(syscall.GENERIC_READ), uint32(syscall.OPEN_EXISTING), uint32(syscall.FILE_SHARE_READ|syscall.FILE_SHARE_DELETE)
+	if allowWriter {
+		share |= syscall.FILE_SHARE_WRITE
+	}
 	if lock {
 		access |= syscall.GENERIC_WRITE
 		creation = syscall.OPEN_ALWAYS

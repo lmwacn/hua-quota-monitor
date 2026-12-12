@@ -16,20 +16,21 @@ const routeLimit = 100
 var routeSequence atomic.Uint64
 
 type routeEntry struct {
-	RequestSize string      `json:"request_size,omitempty"`
-	Failure     string      `json:"failure,omitempty"`
-	Tokens      *tokenStats `json:"tokens,omitempty"`
-	Strategy    string      `json:"strategy"`
-	Privacy     string      `json:"privacy"`
-	Code        int         `json:"code"`
-	Duration    string      `json:"duration"`
-	elapsed     time.Duration
-	interrupted bool
-	ID          uint64   `json:"id"`
-	Time        string   `json:"time"`
-	Model       string   `json:"model"`
-	Accounts    []string `json:"accounts,omitempty"`
-	Status      string   `json:"status"`
+	RequestSize  string      `json:"request_size,omitempty"`
+	Failure      string      `json:"failure,omitempty"`
+	Tokens       *tokenStats `json:"tokens,omitempty"`
+	Strategy     string      `json:"strategy"`
+	Privacy      string      `json:"privacy"`
+	Code         int         `json:"code"`
+	Duration     string      `json:"duration"`
+	elapsed      time.Duration
+	interrupted  bool
+	localHistory bool
+	ID           uint64   `json:"id"`
+	Time         string   `json:"time"`
+	Model        string   `json:"model"`
+	Accounts     []string `json:"accounts,omitempty"`
+	Status       string   `json:"status"`
 }
 
 func routeMenu(rows []routeEntry) menuEntry {

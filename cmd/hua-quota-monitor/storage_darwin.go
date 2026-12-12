@@ -12,6 +12,8 @@ func plainDirectory(info os.FileInfo) bool           { return info.IsDir() }
 func secureDirectory(path string) error              { return os.Chmod(path, 0700) }
 func createPrivateTemp(dir string) (*os.File, error) { return os.CreateTemp(dir, ".hua-quota-*") }
 
+func openRollout(path string) (*os.File, error) { return openNoFollow(path) }
+
 func openNoFollow(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 }

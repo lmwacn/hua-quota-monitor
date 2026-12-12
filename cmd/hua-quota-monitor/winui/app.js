@@ -388,15 +388,29 @@
       toggle("接管 Codex",c.managed,c.managed?"takeover-off":"takeover-on",c.busy || (!c.managed && (!running || !panel.available)))),
       el("p","description muted",c.problem || c.reload_hint || c.failure || hint));
     if (c.retry_reload && !c.problem) take.append(describe(button("重试","link","takeover-retry",c.busy),"重试连接 Codex 后台"));
-    const summaryLabel = el("div");
-    const cost = el("p","muted","原生压缩时额外生成一份摘要，会消耗额度");
-    cost.id = "summary-cost";
-    summaryLabel.append(el("h2","","跨账号摘要"),cost);
-    const portable = toggle("跨账号摘要",panel.portable_summary,"gateway-summary",c.busy);
-    portable.setAttribute("aria-describedby",cost.id);
-    const summaryRow = row(summaryLabel,portable);
-    summaryRow.classList.add("routing","split");
-    take.append(summaryRow);
+    function addOption(title,detail,hintText,id,operation,enabled) {
+      const label = el("div");
+      const hint = el("p","muted",hintText);
+      hint.id = id;
+      const titleRow = row(el("h2","",title));
+      const control = toggle(title,enabled,operation,c.busy);
+      if (detail) {
+        const note = el("span","muted",detail);
+        note.id = id+"-detail";
+        titleRow.append(note);
+        control.setAttribute("aria-describedby",id+" "+note.id);
+      } else {
+        control.setAttribute("aria-describedby",id);
+      }
+      label.append(titleRow,hint);
+      const option = row(label,control);
+      option.classList.add("routing","split");
+      take.append(option);
+    }
+    addOption("跨账号摘要",null,"原生压缩时额外生成一份摘要，会消耗额度",
+      "summary-cost","gateway-summary",panel.portable_summary);
+    addOption("本地历史恢复","不额外调用模型","将本机可见对话摘要随请求发给参与账号",
+      "recovery-hint","gateway-recovery",panel.local_recovery);
     main.append(gateway,take);
     const stats = panel.stats || {}, t = stats.tokens || {};
     const numbers = el("div","stats");

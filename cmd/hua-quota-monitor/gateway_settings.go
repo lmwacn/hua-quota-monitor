@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -21,6 +22,7 @@ import (
 )
 
 type gatewaySettings struct {
+	LocalRecovery   bool           `json:"local_recovery,omitempty"`
 	RoundRobin      bool           `json:"round_robin,omitempty"`
 	DisplayOrder    []string       `json:"display_order,omitempty"`
 	Weighted        bool           `json:"weighted,omitempty"`
@@ -137,6 +139,11 @@ func (c *menuController) listenGateway() error {
 		}, automatic: func() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.gateway.settings.Automatic }, wordFile: c.gatewayFile("gateway-words.txt"), accounts: c.gatewayAccounts, slots: make(chan struct{}, 8),
 		client:   &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		sessions: make(map[string]gatewayRoute), cooldown: make(map[string]time.Time), load: make(map[string]int)}
+	g.localEnabled = func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.gateway.settings.LocalRecovery
+	}
 	g.summaryEnabled = func() bool {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -160,7 +167,10 @@ func (c *menuController) listenGateway() error {
 	g.nativeFailed = func(code int) { c.recordNativeFailure(server, code) }
 	g.verified = func() { c.markVerified(server) }
 	c.gateway.server = server
+	ctx, cancel := context.WithCancel(context.Background())
+	go g.maintainHistory(ctx)
 	go func() {
+		defer cancel()
 		err := server.Serve(l)
 		transport.CloseIdleConnections()
 		if !errors.Is(err, http.ErrServerClosed) {
@@ -339,6 +349,8 @@ func (c *menuController) gatewayActionLocked(op string, p profile, argument stri
 		next.Model = name
 	case "privacy-off":
 		next.Model = ""
+	case "gateway-recovery":
+		next.LocalRecovery = !next.LocalRecovery
 	case "gateway-summary":
 		next.PortableSummary = !next.PortableSummary
 	case "gateway-mask":

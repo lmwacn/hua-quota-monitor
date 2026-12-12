@@ -60,6 +60,9 @@ func (g *modelGateway) nativeRequest(w http.ResponseWriter, r *http.Request) *ht
 	req := r.Clone(context.WithValue(r.Context(), nativeLoginKey{}, g.accountHash(auth.ID)))
 	req.Header = make(http.Header)
 	req.Header["Content-Encoding"] = r.Header.Values("Content-Encoding")
+	if thread := r.Header.Get("Thread-Id"); thread != "" {
+		req.Header.Set("Thread-Id", thread)
+	}
 	for _, name := range []string{"Session-Id", "Session_id", "Thread-Id"} {
 		if id := r.Header.Get(name); id != "" {
 			req.Header.Set("Session_id", id)

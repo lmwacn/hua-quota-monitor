@@ -33,6 +33,11 @@ type routeAccount struct {
 var errPrivacyModel = errors.New("本地隐私模型未就绪或推理失败，请检查模型安装；请求尚未发送")
 
 type modelGateway struct {
+	snapshot                      historySnapshot
+	historyWarning                atomic.Bool
+	history                       historyIndex
+	localEnabled                  func() bool
+	localReads                    sync.Mutex
 	nativeAuthFile                string
 	nativeEnabled                 func() bool
 	nativeFailed                  func(int)
@@ -95,6 +100,9 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	recorded := &routeWriter{ResponseWriter: w}
 	w = recorded
 	defer func() {
+		if trace.localHistory {
+			trace.Strategy = "本地历史恢复 · " + trace.Strategy
+		}
 		trace.elapsed = time.Since(start)
 		trace.Code = recorded.status
 		trace.Failure = recorded.failure
@@ -171,8 +179,12 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		gatewayError(w, 400, err.Error())
 		return
 	}
-	portable := native && strings.HasSuffix(r.URL.Path, "/responses/compact") && g.canSummarize()
-	if strings.HasSuffix(r.URL.Path, "/responses/compact") {
+	compact := strings.HasSuffix(r.URL.Path, "/responses/compact")
+	portable := native && compact && g.canSummarize()
+	if native && compact && g.canRecover() && !portable && serveLocalCompact(w, body, &trace) {
+		return
+	}
+	if compact {
 		if portable {
 			body, err = portableSummaryRequest(body)
 		} else {
@@ -365,6 +377,20 @@ func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []by
 		}
 		body, bound, transferred, replay = next, previous.Replay && bound, true, true
 	}
+	if native && bound && replay && !transferred && !hasOwner && len(sealedCheckpoints(body)) > 0 {
+		// 已在该会话使用过重放时，不能把原始密文重新交给接手账号。
+		next, ok, err := g.restoreSummary(r, body, mask, trace, &bound)
+		if err != nil {
+			gatewayError(w, 503, "本地历史读取或检查失败，未转发")
+			return
+		}
+		if ok {
+			body, transferred = next, true
+		} else {
+			gatewayError(w, 409, "无法核对本地压缩记录，请恢复原线路")
+			return
+		}
+	}
 	if native && bound && replay && !transferred {
 		body, bound = portableHistory(body)
 	}
@@ -399,6 +425,8 @@ func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []by
 			}
 		}
 		switch {
+		case transferred && trace.localHistory:
+			strategy = "续接会话 · " + strategy
 		case transferred:
 			strategy = "跨账号摘要续接 · " + strategy
 		case hasOwner:
@@ -415,6 +443,9 @@ func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []by
 			trace.Strategy += " → " + strategy
 		}
 		if a.ID == "" {
+			if portable && g.canRecover() && serveLocalCompact(w, body, trace) {
+				return
+			}
 			if bound {
 				if previous.Account == "" {
 					trace.Strategy = "缺少原会话绑定"
@@ -488,6 +519,9 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 			return false
 		}
 		label := "改用跨账号摘要重试"
+		if trace.localHistory {
+			label = "改用本地摘录重试"
+		}
 		if !ok {
 			next, _ = portableHistory(body)
 			label = "移除可省略的密文后重试"
@@ -527,6 +561,9 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 		gatewayError(w, 429, "上游暂时限流，请稍后重试")
 		return false
 	}
+	if portable && response.StatusCode >= 500 && g.canRecover() && serveLocalCompact(w, body, trace) {
+		return false
+	}
 	if response.StatusCode >= 300 && response.StatusCode < 400 {
 		gatewayError(w, 502, "模型接口返回了重定向")
 		return false
@@ -540,6 +577,9 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 		}
 		result, err := decode(response.Body, body, trace)
 		if err != nil {
+			if portable && g.canRecover() && r.Context().Err() == nil && serveLocalCompact(w, body, trace) {
+				return false
+			}
 			gatewayError(w, 502, "上游未返回完整的压缩结果")
 			return false
 		}

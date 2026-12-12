@@ -55,6 +55,7 @@ type panelModel struct {
 	Notice        string          `json:"notice,omitempty"`
 	Installing    bool            `json:"installing"`
 
+	LocalRecovery   bool           `json:"local_recovery"`
 	PortableSummary bool           `json:"portable_summary"`
 	GatewayRunning  bool           `json:"gateway_running"`
 	Weighted        bool           `json:"weighted"`
@@ -189,6 +190,7 @@ func (c *menuController) panelModelLocked(selected string, additions, settings [
 		Takeover: c.takeover, Stats: c.routeStatsLocked(), Preferences: c.preferences, Notice: c.notice, Installing: c.gateway.installing,
 		Address: "http://" + gatewayAddress + "/v1", RoundRobin: c.gateway.settings.RoundRobin,
 		Weighted:        c.gateway.settings.Weighted,
+		LocalRecovery:   c.gateway.settings.LocalRecovery,
 		PortableSummary: c.gateway.settings.PortableSummary,
 		GatewayRunning:  c.gateway.server != nil,
 		Routes:          c.gateway.routes, SwitchMessage: c.switchMessage(),
@@ -201,6 +203,9 @@ func (c *menuController) panelModelLocked(selected string, additions, settings [
 	if c.gateway.server != nil {
 		if gateway, ok := c.gateway.server.Handler.(*modelGateway); ok {
 			panel.Available = gateway.availableCount(c.gatewayAccountsLocked())
+			if panel.LocalRecovery && gateway.historyWarning.Load() && panel.GatewayError == "" {
+				panel.GatewayError = "本地历史索引更新失败，恢复时将重新查找"
+			}
 		}
 	}
 	var newest time.Time

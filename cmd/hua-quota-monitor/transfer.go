@@ -41,7 +41,7 @@ func (g *modelGateway) canSummarize() bool {
 
 // 摘要也是用户数据。取用时再按当前规则检查，避免绕过后来开启的脱敏选项。
 func (g *modelGateway) restoreSummary(r *http.Request, body []byte, mask textMask, trace *routeEntry, remainingRefs *bool) ([]byte, bool, error) {
-	if !mayHaveCheckpoint(body) || !g.canSummarize() {
+	if !mayHaveCheckpoint(body) || (!g.canSummarize() && !g.canRecover()) {
 		return body, false, nil
 	}
 	var doc map[string]json.RawMessage
@@ -50,14 +50,26 @@ func (g *modelGateway) restoreSummary(r *http.Request, body []byte, mask textMas
 		return body, false, nil
 	}
 	changed := false
+	local := false
 	for i, item := range input {
 		var cp checkpointItem
 		if json.Unmarshal(item, &cp) != nil || len(checkpointSeals([]checkpointItem{cp})) == 0 {
 			continue
 		}
-		msg, err := g.readSummary(cp.Sealed)
-		if err != nil {
-			return body, false, err
+		var msg []byte
+		var err error
+		if g.canSummarize() {
+			msg, err = g.readSummary(cp.Sealed)
+			if err != nil {
+				return body, false, err
+			}
+		}
+		if msg == nil && g.canRecover() && len(sealedCheckpoints(body)) == 1 {
+			msg, err = g.recoverMessage(r, cp.Sealed)
+			if err != nil {
+				return body, false, err
+			}
+			local = msg != nil
 		}
 		if msg == nil {
 			return body, false, nil
@@ -105,6 +117,12 @@ func (g *modelGateway) restoreSummary(r *http.Request, body []byte, mask textMas
 		*remainingRefs = blocked
 	} else if blocked {
 		return body, false, nil
+	}
+	if local {
+		if !g.canRecover() {
+			return body, false, nil
+		}
+		trace.localHistory = true
 	}
 	return out, true, nil
 }
