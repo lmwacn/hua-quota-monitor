@@ -34,6 +34,7 @@ type gatewayRoute struct {
 
 type modelGateway struct {
 	key, host, upstream, wordFile string
+	automatic                     func() bool
 	accounts                      func() []routeAccount
 	client                        *http.Client
 	slots                         chan struct{}
@@ -81,7 +82,14 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		gatewayError(w, 503, "请检查本机脱敏词表，请求尚未发送")
 		return
 	}
-	body, session, bound, err := prepareModelRequest(raw, words, r.Header.Get("Session_id"))
+	var mask textMask
+	if words != nil {
+		mask = words
+	}
+	if g.automatic != nil && g.automatic() {
+		mask = automaticMask{words}
+	}
+	body, session, bound, err := prepareModelRequest(raw, mask, r.Header.Get("Session_id"))
 	if err != nil {
 		gatewayError(w, 400, err.Error())
 		return

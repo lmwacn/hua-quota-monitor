@@ -719,7 +719,7 @@ func quotaMenuAction(value *C.char) {
 				C.quit_menu()
 			}()
 		}
-	case "gateway-toggle", "gateway-words", "gateway-account", "gateway-profile", "gateway-desktop":
+	case "gateway-mask", "gateway-toggle", "gateway-words", "gateway-account", "gateway-profile", "gateway-desktop":
 		if err := c.gatewayAction(operation, item); err != nil {
 			displayMessage("本地网关", err.Error())
 		}

@@ -8,11 +8,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
 
-func prepareModelRequest(raw []byte, words *strings.Replacer, session string) ([]byte, string, bool, error) {
+type textMask interface{ Replace(string) string }
+
+type automaticMask struct{ custom *strings.Replacer }
+
+var credentialPattern = regexp.MustCompile(`(?i)-----BEGIN ([A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?-----END ([A-Z0-9 ]+ )?PRIVATE KEY-----|\b(sk-[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{20,}|github_pat_[a-z0-9_]{20,}|xox[baprs]-[a-z0-9-]{16,})|\bBearer[ \t]+[a-z0-9._~+/=-]{12,}|[a-z0-9.!#$%&'*+/=?^_{}|~-]+@[a-z0-9-]+(\.[a-z0-9-]+)+`)
+
+func (m automaticMask) Replace(text string) string {
+	text = credentialPattern.ReplaceAllString(text, "[REDACTED]")
+	if m.custom != nil {
+		text = m.custom.Replace(text)
+	}
+	return text
+}
+
+func prepareModelRequest(raw []byte, words textMask, session string) ([]byte, string, bool, error) {
 	var doc map[string]any
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
@@ -39,7 +54,7 @@ func prepareModelRequest(raw []byte, words *strings.Replacer, session string) ([
 	return body, session, bound, err
 }
 
-func scrubValue(v any, key string, words *strings.Replacer, bound *bool, depth int) (any, error) {
+func scrubValue(v any, key string, words textMask, bound *bool, depth int) (any, error) {
 	if depth > 128 {
 		return nil, errors.New("请求结构过深")
 	}

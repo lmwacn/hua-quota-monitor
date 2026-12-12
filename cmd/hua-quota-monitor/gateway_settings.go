@@ -20,8 +20,9 @@ import (
 )
 
 type gatewaySettings struct {
-	Enabled  bool     `json:"enabled"`
-	Accounts []string `json:"accounts"`
+	Automatic bool     `json:"automatic_mask"`
+	Enabled   bool     `json:"enabled"`
+	Accounts  []string `json:"accounts"`
 }
 
 type gatewayService struct {
@@ -108,7 +109,7 @@ func (c *menuController) listenGateway() error {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = 2 * time.Minute
 	g := &modelGateway{key: key, host: gatewayAddress, upstream: "https://chatgpt.com/backend-api/codex/responses",
-		wordFile: c.gatewayFile("gateway-words.txt"), accounts: c.gatewayAccounts, slots: make(chan struct{}, 8),
+		automatic: func() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.gateway.settings.Automatic }, wordFile: c.gatewayFile("gateway-words.txt"), accounts: c.gatewayAccounts, slots: make(chan struct{}, 8),
 		client:   &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		sessions: make(map[string]gatewayRoute), cooldown: make(map[string]time.Time), load: make(map[string]int)}
 	server := &http.Server{Handler: g, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10}
@@ -172,7 +173,7 @@ func (c *menuController) gatewayMenu() menuEntry {
 		accounts = append(accounts, line("请先添加账号"))
 	}
 	items := []menuEntry{{Title: "启用本地网关", Action: "gateway-toggle", Checked: c.gateway.server != nil}, {Title: "参与分配的账号", Children: accounts},
-		action("编辑脱敏词表…", "gateway-words"), divider(), action("接入 Codex 桌面端…", "gateway-desktop"), action("安装 CLI 配置方案…", "gateway-profile")}
+		{Title: "自动识别密钥和邮箱", Action: "gateway-mask", Checked: c.gateway.settings.Automatic}, action("编辑脱敏词表…", "gateway-words"), divider(), action("接入 Codex 桌面端…", "gateway-desktop"), action("安装 CLI 配置方案…", "gateway-profile")}
 	state := "未开启"
 	if c.gateway.server != nil {
 		state = "运行中"
@@ -245,6 +246,8 @@ func (c *menuController) gatewayAction(op string, p profile) error {
 				return err
 			}
 		}
+	case "gateway-mask":
+		next.Automatic = !next.Automatic
 	case "gateway-account":
 		if p.ID == "" {
 			return errors.New("账号身份不可用")

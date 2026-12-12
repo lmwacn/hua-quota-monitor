@@ -189,6 +189,8 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     id _localMonitor;
     id _globalMonitor;
     BOOL _trackingMenu;
+    BOOL _settingsPage;
+    CGFloat _quotaOffset;
     NSString *_switchTarget;
     NSPopover *_switchPopover;
 }
@@ -220,10 +222,11 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 }
 
 - (void)updateModel:(NSDictionary *)model {
+    BOOL settingsChanged = ![_model[@"panel"][@"settings"] isEqual:model[@"panel"][@"settings"]];
     if (_model != model) {
         NSString *oldTop = [self.accounts firstObject][@"name"];
         NSString *newTop = [model[@"panel"][@"accounts"] firstObject][@"name"];
-        if (_scroll && newTop && ![oldTop isEqualToString:newTop]) {
+        if (!_settingsPage && _scroll && newTop && ![oldTop isEqualToString:newTop]) {
             [_scroll.contentView scrollToPoint:NSZeroPoint];
         }
         [_model release];
@@ -239,7 +242,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             [self cancelSwitch:nil];
         }
     }
-    if (_popover.shown && !_trackingMenu) [self rebuild];
+    if (_popover.shown && !_trackingMenu && (!_settingsPage || settingsChanged)) [self rebuild];
 }
 
 - (void)showMenu:(NSArray *)entries from:(NSView *)sender belowButton:(BOOL)below {
@@ -311,6 +314,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 - (void)popoverDidClose:(NSNotification *)notification {
     [self stopOutsideMonitoring];
     _scroll = nil;
+    _settingsPage = NO;
     [self cancelSwitch:nil];
 }
 
@@ -345,7 +349,102 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 }
 
 - (void)manage:(NSButton *)sender {
-    [self showMenu:_model[@"panel"][@"settings"] from:sender belowButton:YES];
+    [self cancelSwitch:nil];
+    _quotaOffset = _scroll.contentView.bounds.origin.y;
+    _settingsPage = YES;
+    _scroll = nil;
+    [self rebuild];
+}
+
+- (void)backToQuota:(id)sender {
+    _settingsPage = NO;
+    _scroll = nil;
+    [self rebuild];
+    [_scroll.contentView scrollToPoint:NSMakePoint(0, MIN(_quotaOffset, MAX(0, NSHeight(_scroll.documentView.frame) - NSHeight(_scroll.contentView.bounds))))];
+    [_scroll reflectScrolledClipView:_scroll.contentView];
+}
+
+- (void)settingAction:(NSButton *)sender {
+    NSString *operation = [[sender.identifier copy] autorelease];
+    // 勾选结果以落盘后收到的模型为准。
+    if ([operation hasPrefix:@"gateway-account:"] || [@[@"gateway-toggle",@"gateway-mask",@"balance"] containsObject:operation])
+        sender.state = sender.state == NSControlStateValueOn ? NSControlStateValueOff : NSControlStateValueOn;
+    quotaMenuAction((char *)operation.UTF8String);
+}
+
+- (CGFloat)addSettingsGroup:(NSString *)title entries:(NSArray *)entries to:(NSView *)document y:(CGFloat)y {
+    if (!entries.count) return y;
+    CGFloat width = NSWidth(document.frame);
+    label(document, title, NSMakeRect(5,y,width-10,17), [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold], NSColor.secondaryLabelColor);
+    y += 21;
+    QuotaPanelView *card = panel_view(NSMakeRect(0,y,width,entries.count*30+6));
+    card.fill = NSColor.controlBackgroundColor;
+    card.cornerRadius = 9;
+    [document addSubview:card];
+    CGFloat row = 3;
+    for (NSDictionary *entry in entries) {
+        NSString *op = entry[@"action"];
+        BOOL toggle = [op hasPrefix:@"gateway-account:"] || [@[@"gateway-toggle",@"gateway-mask",@"balance"] containsObject:op ?: @""];
+        if (!op) {
+            label(card, entry[@"title"], NSMakeRect(10,row+6,width-20,18), [NSFont systemFontOfSize:12], NSColor.secondaryLabelColor);
+        } else {
+            NSButton *control;
+            if (toggle) {
+                control = [NSButton checkboxWithTitle:entry[@"title"] target:self action:@selector(settingAction:)];
+                control.state = [entry[@"checked"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+            } else {
+                control = [NSButton buttonWithTitle:entry[@"title"] target:self action:@selector(settingAction:)];
+                control.bordered = NO;
+                control.contentTintColor = NSColor.controlAccentColor;
+            }
+            control.frame = NSMakeRect(10,row,width-20,30);
+            control.identifier = op;
+            control.toolTip = entry[@"title"];
+            control.alignment = NSTextAlignmentLeft;
+            control.lineBreakMode = NSLineBreakByTruncatingTail;
+            [card addSubview:control];
+        }
+        row += 30;
+    }
+    return NSMaxY(card.frame)+10;
+}
+
+- (NSView *)makeSettings {
+    CGFloat width = PanelWidth-2*PanelInset;
+    QuotaPanelView *document = panel_view(NSMakeRect(0,0,width,0));
+    NSMutableArray *gateway = [NSMutableArray array], *privacy = [NSMutableArray array], *clients = [NSMutableArray array], *other = [NSMutableArray array];
+    NSArray *accounts = nil;
+    NSString *status = @"本地网关";
+    for (NSDictionary *entry in _model[@"panel"][@"settings"]) {
+        if (entry[@"children"]) {
+            status = entry[@"title"];
+            for (NSDictionary *child in entry[@"children"]) {
+                NSString *op = child[@"action"];
+                if (child[@"children"]) accounts = child[@"children"];
+                else if ([op isEqual:@"gateway-mask"] || [op isEqual:@"gateway-words"]) [privacy addObject:child];
+                else if ([op isEqual:@"gateway-desktop"] || [op isEqual:@"gateway-profile"]) [clients addObject:child];
+                else if (!child[@"separator"]) [gateway addObject:child];
+            }
+        } else if (entry[@"action"]) [other addObject:entry];
+    }
+    CGFloat y = [self addSettingsGroup:status entries:gateway to:document y:0];
+    y = [self addSettingsGroup:@"参与分配的账号" entries:accounts to:document y:y];
+    y = [self addSettingsGroup:@"隐私脱敏" entries:privacy to:document y:y];
+    y = [self addSettingsGroup:@"客户端接入" entries:clients to:document y:y];
+    y = [self addSettingsGroup:@"通用" entries:other to:document y:y];
+    [document setFrameSize:NSMakeSize(width,y)];
+    CGFloat height = MIN(AccountsHeightLimit,y);
+    QuotaPanelView *content = panel_view(NSMakeRect(0,0,PanelWidth,AccountsTop+height+6));
+    toolbar_button(content,@"chevron.left",@"返回额度",PanelInset,self,@selector(backToQuota:));
+    label(content,@"设置",NSMakeRect(PanelInset+32,10,180,21),[NSFont systemFontOfSize:14 weight:NSFontWeightSemibold],NSColor.labelColor);
+    _scroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(PanelInset,AccountsTop,width,height)] autorelease];
+    _scroll.drawsBackground = NO;
+    _scroll.hasVerticalScroller = YES;
+    _scroll.scrollerStyle = NSScrollerStyleOverlay;
+    _scroll.autohidesScrollers = YES;
+    _scroll.documentView = document;
+    [content addSubview:_scroll];
+    return content;
 }
 
 - (void)addAccount:(NSButton *)sender {
@@ -471,7 +570,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 
 - (void)rebuild {
     CGFloat offset = _scroll.contentView.bounds.origin.y;
-    NSView *content = [self makeContent];
+    NSView *content = _settingsPage ? [self makeSettings] : [self makeContent];
     _popover.contentViewController.view = content;
     _popover.contentSize = content.frame.size;
     CGFloat limit = MAX(0, NSHeight(_scroll.documentView.frame) - NSHeight(_scroll.contentView.bounds));

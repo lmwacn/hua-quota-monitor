@@ -257,3 +257,27 @@ func TestGatewayMissingRulesAfterRestart(t *testing.T) {
 		t.Fatal("未报告词表丢失")
 	}
 }
+
+func TestAutomaticMaskWithoutWordList(t *testing.T) {
+	const prompt = "联系 demo@example.org，令牌 ghp_012345678901234567890123"
+	enabled := true
+	var received string
+	g := testGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		var doc struct{ Input string }
+		if err := json.NewDecoder(r.Body).Decode(&doc); err != nil {
+			t.Error(err)
+		}
+		received = doc.Input
+	})
+	if err := os.WriteFile(g.wordFile, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	g.automatic = func() bool { return enabled }
+	data, _ := json.Marshal(map[string]string{"input": prompt})
+	for _, want := range []string{"联系 [REDACTED]，令牌 [REDACTED]", prompt} {
+		if got := callGateway(g, string(data), nil); got.Code != 200 || received != want {
+			t.Fatalf("HTTP %d, got %q", got.Code, received)
+		}
+		enabled = false
+	}
+}
