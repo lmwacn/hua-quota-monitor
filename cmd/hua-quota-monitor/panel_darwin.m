@@ -425,6 +425,16 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         [_popover close];
         return;
     }
+    [self showPanel];
+}
+
+- (void)showRoutes {
+    _page = 1;
+    _slideStart = 0;
+    [self showPanel];
+}
+
+- (void)showPanel {
     if (!_popover) {
         _popover = [[NSPopover alloc] init];
         _popover.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
@@ -434,7 +444,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     }
     _popover.animates = !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     [self rebuild];
-    [_popover showRelativeToRect:sender.bounds ofView:sender preferredEdge:NSRectEdgeMinY];
+    [_popover showRelativeToRect:_button.bounds ofView:_button preferredEdge:NSRectEdgeMinY];
     if (_popover.shown) [self startOutsideMonitoring];
 }
 

@@ -462,7 +462,7 @@ func (c *menuController) renderLocked() {
 	balance := menuEntry{Title: "菜单栏显示点数", Action: "balance", Checked: c.showBalance}
 	accounts = append(accounts, divider())
 	accounts = append(accounts, management...)
-	model.Items = append(model.Items, divider(), menuEntry{Title: "账号监控", Children: accounts},
+	model.Items = append(model.Items, divider(), routeMenu(c.gateway.routes), menuEntry{Title: "账号监控", Children: accounts},
 		action("刷新所有账号", "refresh"))
 	settings := []menuEntry{
 		c.gatewayMenu(),

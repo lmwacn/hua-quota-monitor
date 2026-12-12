@@ -16,6 +16,10 @@ static NSString *const BalancePreference = @"huaQuotaShowMenubarBalance";
 @implementation QuotaMenuTarget
 - (void)select:(NSMenuItem *)sender {
     NSString *action = sender.representedObject;
+    if ([action isEqualToString:@"show-routes"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [panel showRoutes]; });
+        return;
+    }
     if (action) quotaMenuAction((char *)action.UTF8String);
 }
 @end

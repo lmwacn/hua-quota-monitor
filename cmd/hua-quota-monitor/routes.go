@@ -23,6 +23,23 @@ type routeEntry struct {
 	Status   string   `json:"status"`
 }
 
+func routeMenu(rows []routeEntry) menuEntry {
+	entries := []menuEntry{action("查看全部路由…", "show-routes"), divider()}
+	if len(rows) == 0 {
+		entries = append(entries, line("暂无网关请求"))
+	}
+	for _, row := range rows[:min(5, len(rows))] {
+		path := strings.Join(row.Accounts, " → ")
+		if path == "" {
+			path = "尚未转发"
+		}
+		entry := line(fmt.Sprintf("#%d  %s  ·  %s", row.ID, row.Time, path))
+		entry.Tooltip = strings.TrimSpace(row.Model + "  " + row.Status)
+		entries = append(entries, entry)
+	}
+	return menuEntry{Title: "路由", Symbol: "arrow.triangle.branch", Children: entries}
+}
+
 func (c *menuController) publishRoute(entry routeEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
