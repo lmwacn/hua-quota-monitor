@@ -11,7 +11,7 @@ static const CGFloat TileHeight = 46;
 
 static const NSTimeInterval PageTransitionDuration = 0.18;
 
-static CGFloat tab_position(CGFloat from, CGFloat to, NSTimeInterval start) {
+static CGFloat slide_position(CGFloat from, CGFloat to, NSTimeInterval start) {
     if (start <= 0) return to;
     CGFloat t = MIN(1, MAX(0, (NSProcessInfo.processInfo.systemUptime - start) / PageTransitionDuration));
     return from + (to - from) * t * t * (3 - 2 * t);
@@ -30,7 +30,7 @@ static CGFloat tab_position(CGFloat from, CGFloat to, NSTimeInterval start) {
     [[NSBezierPath bezierPathWithRoundedRect:track xRadius:10 yRadius:10] fill];
     CGFloat width = NSWidth(track) / self.segmentCount;
     BOOL rtl = self.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft;
-    CGFloat position = tab_position(self.slideFrom, self.selectedSegment, self.slideStart);
+    CGFloat position = slide_position(self.slideFrom, self.selectedSegment, self.slideStart);
     CGFloat origin = (rtl ? self.segmentCount - 1 - position : position) * width;
     NSRect tileFrame = NSInsetRect(NSMakeRect(origin, NSMinY(track), width, NSHeight(track)), 2, 2);
     NSBezierPath *tile = [NSBezierPath bezierPathWithRoundedRect:tileFrame xRadius:8 yRadius:8];
@@ -197,6 +197,19 @@ static NSImage *account_symbol(NSString *kind, BOOL selected) {
 
 static NSString *const AccountDragType = @"app.tide.account-order";
 
+static const CGFloat AccountSpacing = 8;
+
+@interface TideList : QuotaPanelView
+@property(nonatomic, assign) QuotaPanelView *placeholder;
+@property(nonatomic) BOOL pinned;
+@property(nonatomic) BOOL dragging;
+@property(nonatomic, copy) NSArray *previewOrder;
+@property(nonatomic, assign) QuotaPanelController *controller;
+@property(nonatomic) BOOL pendingRefresh;
+@property(nonatomic, assign) NSTimer *motion;
+- (void)finishDrag:(NSView *)card;
+@end
+
 @interface TideGrip : NSImageView <NSDraggingSource>
 @end
 
@@ -217,31 +230,110 @@ static NSString *const AccountDragType = @"app.tide.account-order";
     NSImage *preview = [[[NSImage alloc] initWithSize:card.bounds.size] autorelease];
     [preview addRepresentation:bitmap];
     [item setDraggingFrame:[self convertRect:card.bounds fromView:card] contents:preview];
-    [self beginDraggingSessionWithItems:@[item] event:event source:self];
+    TideList *list = (TideList *)card.superview;
+    list.dragging = YES;
+    NSDraggingSession *session = [self beginDraggingSessionWithItems:@[item] event:event source:self];
+    session.draggingFormation = NSDraggingFormationNone;
+}
+
+- (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)point operation:(NSDragOperation)operation {
+    TideList *list = (TideList *)self.superview.superview;
+    [list finishDrag:self.superview];
 }
 - (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
     return context == NSDraggingContextWithinApplication ? NSDragOperationMove : NSDragOperationNone;
 }
 @end
 
-@interface TideList : QuotaPanelView
-@property(nonatomic, assign) NSView *marker;
-@property(nonatomic) BOOL pinned;
+@interface QuotaPanelController (DragRefresh)
+- (void)refreshAfterDrag:(TideList *)list;
 @end
 
 @implementation TideList
+- (void)dealloc {
+    [_previewOrder release];
+    [super dealloc];
+}
+
 - (NSArray *)orderForGrip:(NSView *)grip atY:(CGFloat)y {
     NSMutableArray *names = [NSMutableArray array];
     NSUInteger index = 0;
+    // 按拖动前的行高计算落点，避免动画中的卡片反复触发换位。
+    CGFloat top = 0;
     for (NSView *card in self.subviews) {
-        if (card == self.marker || !card.identifier || card == grip.superview) continue;
-        [names addObject:card.identifier];
-        if (y >= NSMidY(card.frame)) index++;
+        if (card == self.placeholder) continue;
+        CGFloat height = NSHeight(card.frame);
+        if (card != grip.superview) {
+            [names addObject:card.identifier];
+            if (y >= top + height / 2) index++;
+        }
+        top += height + AccountSpacing;
     }
     if (self.pinned) index = MAX(1,index);
     [names insertObject:grip.superview.identifier atIndex:index];
     return names;
 }
+
+- (void)preview:(NSArray *)order moving:(NSView *)source {
+    if (order == self.previewOrder || [order isEqual:self.previewOrder]) return;
+    self.previewOrder = order;
+    NSMutableDictionary *cards = [NSMutableDictionary dictionary];
+    NSMutableArray *original = [NSMutableArray array];
+    for (NSView *card in self.subviews) {
+        if (card == self.placeholder) continue;
+        cards[card.identifier] = card;
+        [original addObject:card.identifier];
+    }
+    [self.motion invalidate];
+    self.motion = nil;
+    NSMutableArray *moves = [NSMutableArray array];
+    CGFloat y = 0;
+    for (NSString *name in order ?: original) {
+        NSView *card = cards[name];
+        if (card == source && order) {
+            source.alphaValue = 0;
+            self.placeholder.frame = NSMakeRect(0,y,NSWidth(card.frame),NSHeight(card.frame));
+            self.placeholder.hidden = NO;
+        } else if (NSMinY(card.frame) != y) {
+            CGFloat from = NSMinY(card.frame), to = y;
+            void (^move)(CGFloat) = ^(CGFloat progress) {
+                [card setFrameOrigin:NSMakePoint(0, from + (to-from)*progress)];
+            };
+            [moves addObject:[[move copy] autorelease]];
+        }
+        y += NSHeight(card.frame) + AccountSpacing;
+    }
+    if (!order) {
+        self.placeholder.hidden = YES;
+        source.alphaValue = 1;
+    }
+    if (!moves.count) return;
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        for (void (^move)(CGFloat) in moves) move(1);
+        return;
+    }
+    NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
+    self.motion = [NSTimer timerWithTimeInterval:1.0/60 repeats:YES block:^(NSTimer *timer) {
+        CGFloat progress = slide_position(0,1,start);
+        for (void (^move)(CGFloat) in moves) move(progress);
+        if (progress >= 1) {
+            [timer invalidate];
+            self.motion = nil;
+        }
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.motion forMode:NSRunLoopCommonModes];
+}
+
+- (void)finishDrag:(NSView *)card {
+    [self preview:nil moving:card];
+    self.dragging = NO;
+    if (self.pendingRefresh) {
+        QuotaPanelController *controller = self.controller;
+        dispatch_async(dispatch_get_main_queue(), ^{ [controller refreshAfterDrag:self]; });
+        self.pendingRefresh = NO;
+    }
+}
+
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info {
     return [self draggingUpdated:info];
 }
@@ -249,25 +341,25 @@ static NSString *const AccountDragType = @"app.tide.account-order";
     NSView *grip = info.draggingSource;
     if (![grip isKindOfClass:TideGrip.class] || grip.superview.superview != self) return NSDragOperationNone;
     CGFloat y = [self convertPoint:info.draggingLocation fromView:nil].y;
-    CGFloat line = 0;
-    for (NSView *card in self.subviews) {
-        if (card == self.marker || !card.identifier) continue;
-        if (y < NSMidY(card.frame) && !(self.pinned && card == self.subviews.firstObject)) break;
-        line = NSMaxY(card.frame)+3;
-    }
-    self.marker.hidden = NO;
-    [self.marker setFrameOrigin:NSMakePoint(2,line)];
+    [self preview:[self orderForGrip:grip atY:y] moving:grip.superview];
     return NSDragOperationMove;
 }
-- (void)draggingExited:(id<NSDraggingInfo>)info { self.marker.hidden = YES; }
-- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
-    self.marker.hidden = YES;
+- (void)draggingExited:(id<NSDraggingInfo>)info {
     NSView *grip = info.draggingSource;
-    if (![grip isKindOfClass:TideGrip.class] || grip.superview.superview != self) return NO;
-    NSArray *order = [self orderForGrip:grip atY:[self convertPoint:info.draggingLocation fromView:nil].y];
-    NSData *json = [NSJSONSerialization dataWithJSONObject:order options:0 error:nil];
+    if ([grip isKindOfClass:TideGrip.class] && grip.superview.superview == self)
+        [self preview:nil moving:grip.superview];
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
+    if ([self draggingUpdated:info] != NSDragOperationMove) return NO;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:self.previewOrder options:0 error:nil];
     NSString *value = [[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] autorelease];
     if (!value) return NO;
+    NSView *grip = info.draggingSource;
+    [grip.superview setFrameOrigin:self.placeholder.frame.origin];
+    grip.superview.alphaValue = 1;
+    self.placeholder.hidden = YES;
+    self.previewOrder = nil;
+    self.pendingRefresh = YES;
     quotaMenuAction((char *)[@"reorder:" stringByAppendingString:value].UTF8String);
     return YES;
 }
@@ -346,6 +438,10 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     [super dealloc];
 }
 
+- (void)refreshAfterDrag:(TideList *)list {
+    if (_popover.shown && _scroll.documentView == list && !list.dragging) [self rebuild];
+}
+
 - (void)updateModel:(NSDictionary *)model {
     NSDictionary *old = _model[@"panel"], *next = model[@"panel"];
     BOOL (^changed)(NSString *) = ^BOOL(NSString *key) {
@@ -373,6 +469,11 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         if (!available || [_model[@"panel"][@"account_busy"] boolValue]) {
             [self cancelSwitch:nil];
         }
+    }
+    TideList *list = (TideList *)_scroll.documentView;
+    if ([list isKindOfClass:TideList.class] && list.dragging && (quotaChanged || updatingChanged)) {
+        list.pendingRefresh = YES;
+        return;
     }
     if (_popover.shown && !_trackingMenu && ((_page == 0 && quotaChanged) || (_page == 1 && routesChanged) || (_page == 2 && settingsChanged) || updatingChanged)) [self rebuild];
 }
@@ -408,6 +509,8 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     if (!_popover.shown || _trackingMenu) return event;
     NSWindow *panelWindow = _popover.contentViewController.view.window;
     if (event.type == NSEventTypeKeyDown) {
+        TideList *list = (TideList *)_scroll.documentView;
+        if ([list isKindOfClass:TideList.class] && list.dragging) return event;
         if (event.keyCode == 53 && _switchTarget) {
             [self cancelSwitch:nil];
             return nil;
@@ -498,7 +601,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     if (page < 0 || page > 2 || page == _page) return;
     [self cancelSwitch:nil];
     _offsets[_page] = _scroll.contentView.bounds.origin.y;
-    _slideFrom = tab_position(_slideFrom, _page, _slideStart);
+    _slideFrom = slide_position(_slideFrom, _page, _slideStart);
     _slideStart = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 0 : NSProcessInfo.processInfo.systemUptime;
     _page = page;
     [self rebuildAtOffset:_offsets[page]];
@@ -935,6 +1038,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     CGFloat panelWidth = PanelWidth;
     CGFloat width = panelWidth - PanelInset * 2;
     TideList *document = [[[TideList alloc] initWithFrame:NSMakeRect(0,0,width,0)] autorelease];
+    document.controller = self;
     document.pinned = [[self.accounts firstObject][@"selected"] boolValue];
     [document registerForDraggedTypes:@[AccountDragType]];
     CGFloat y = 0;
@@ -1080,13 +1184,14 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         [self addDetails:account toRow:row];
         [document addSubview:row];
         y += NSHeight(row.frame);
-        y += 8;
+        y += AccountSpacing;
     }
-    QuotaPanelView *marker = panel_view(NSMakeRect(2,0,width-4,2));
-    marker.fill = NSColor.controlAccentColor;
-    marker.hidden = YES;
-    [document addSubview:marker];
-    document.marker = marker;
+    QuotaPanelView *slot = panel_view(NSZeroRect);
+    slot.cornerRadius = 11;
+    slot.fill = [NSColor.controlAccentColor colorWithAlphaComponent:0.09];
+    slot.hidden = YES;
+    [document addSubview:slot];
+    document.placeholder = slot;
     if (!self.accounts.count) {
         label(document, @"暂无监控账号", NSMakeRect(10, 15, width - 20, 20),
               [NSFont systemFontOfSize:13], NSColor.secondaryLabelColor);
