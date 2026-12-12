@@ -95,7 +95,7 @@ func panelWindowFor(window quotaWindow, now time.Time) panelWindow {
 	return cell
 }
 
-func summaryWindow(windows []quotaWindow, now time.Time) *panelWindow {
+func statusWindow(windows []quotaWindow, now time.Time) *panelWindow {
 	if len(windows) == 0 {
 		return nil
 	}
@@ -118,7 +118,6 @@ func panelAccountFor(item profile, result quotaResult, selected string) panelAcc
 		Name: item.Name, Label: item.Label, Plan: strings.ToUpper(textAt(result.Usage, "plan_type")),
 		Active: item.Active, Selected: item.Name == selected, Cached: result.Cached,
 		Unavailable:  result.Usage == nil && result.Err != nil,
-		Summary:      summaryWindow(result.Windows, now),
 		AuthRequired: needsAuth,
 		Actions:      accountActions(item, selected, needsAuth),
 	}
@@ -133,6 +132,13 @@ func panelAccountFor(item profile, result quotaResult, selected string) panelAcc
 		default:
 			account.Other = append(account.Other, cell)
 		}
+	}
+	account.Summary = account.Weekly
+	if account.Summary == nil {
+		account.Summary = account.FiveHour
+	}
+	if account.Summary == nil && len(account.Other) > 0 {
+		account.Summary = &account.Other[0]
 	}
 	account.Detail = accountSupplement(result)
 	count := numeric(mapAt(result.Usage, "rate_limit_reset_credits")["available_count"])

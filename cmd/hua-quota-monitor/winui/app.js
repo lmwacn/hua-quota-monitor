@@ -322,12 +322,16 @@
     for (const a of result) main.append(accountCard(a,!!q));
   }
 
+  function takeoverStatus(c, inactive) {
+    if (c.problem) return ["接管异常","error"];
+    if (c.reload_state) return [c.reload_state,c.retry_reload || c.reload_state.endsWith("失败") ? "error" : "wait"];
+    if (!c.managed) return inactive;
+    return c.failure ? ["转发异常","error"] : c.verified ? ["已接管","good"] : ["已配置","muted"];
+  }
   function connection() {
     const c = panel.takeover || {};
-    if (panel.gateway_error || c.problem) return ["接管异常","error"];
-    if (!panel.gateway_running) return ["网关已关闭",""];
-    if (!c.managed) return ["网关运行中","good"];
-    return c.failure ? ["转发异常","error"] : c.verified ? ["已接管","good"] : ["已配置","muted"];
+    if (panel.gateway_error) return ["网关异常","error"];
+    return takeoverStatus(c,panel.gateway_running ? ["网关运行中","good"] : ["网关已关闭",""]);
   }
   function routeEntry(r) {
     const item = el("article","request"), usage = r.tokens;
@@ -376,14 +380,14 @@
       "请到「账号」页勾选参与路由的账号" : "参与账号 "+panel.participating+"　可用账号 "+panel.available;
     gateway.append(top,address,strategy,el("p","description muted"+(panel.gateway_error?" error":""),panel.gateway_error||summary));
     const take = el("section","card");
-    const [state,cls] = c.busy ? ["处理中…",""] : c.problem ? ["请检查配置","error"] :
-      !c.managed ? ["未接管","muted"] : c.failure ? ["转发异常","error"] : c.verified ? ["已接管","good"] : ["已配置","muted"];
+    const [state,cls] = c.busy && !c.problem && !c.reload_state ? ["处理中…",""] : takeoverStatus(c,["未接管","muted"]);
     const hint = !running ? "先开启本地网关" : !panel.available ? "暂无可用账号，请检查参与账号和额度" :
-      c.managed ? (c.verified ? "已收到新会话请求，旧会话可能仍走原线路" : "保留 ChatGPT 登录，首个请求成功后显示已接管") :
+      c.managed ? (c.verified ? "已收到新会话请求，旧会话可能仍走原线路" : "在 Codex 发送新消息，确认请求经过 Tide") :
       "桌面端与 CLI 共用默认配置，保留当前登录";
     take.append(row(el("h2","","接管 Codex"),el("span","take "+cls,state),
       toggle("接管 Codex",c.managed,c.managed?"takeover-off":"takeover-on",c.busy || (!c.managed && (!running || !panel.available)))),
-      el("p","description muted",c.problem || c.failure || hint));
+      el("p","description muted",c.problem || c.reload_hint || c.failure || hint));
+    if (c.retry_reload && !c.problem) take.append(describe(button("重试","link","takeover-retry",c.busy),"重试连接 Codex 后台"));
     main.append(gateway,take);
     const stats = panel.stats || {}, t = stats.tokens || {};
     const numbers = el("div","stats");
@@ -444,7 +448,7 @@
     if (privacy.length) group("隐私保护",...privacy);
     if (choice!=="privacy-off") main.append(el("p","muted model-state","模型状态 · "+(panel.installing?"正在准备…":prefs.model||"检测中…")));
     const clients = [setting("接管 Codex","display",()=>navigate(1),
-      state.managed ? connection()[0] : prefs.desktop==="配置冲突"?"配置冲突":"前往路由")];
+      takeoverStatus(state,[prefs.desktop==="配置冲突"?"配置冲突":"前往路由"])[0])];
     if (action("gateway-profile")) clients.push(setting("安装独立 CLI 配置","terminal","gateway-profile",prefs.cli||"检测中…"));
     group("客户端接入",...clients);
     const general = [];

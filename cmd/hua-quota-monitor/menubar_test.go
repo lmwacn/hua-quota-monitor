@@ -147,8 +147,8 @@ func TestQuotaRequestsAndHistoryCache(t *testing.T) {
 		t.Fatalf("实时结果错误：%+v", live)
 	}
 	row := panelAccountFor(item, live, item.Name)
-	if row.Summary == nil || row.Summary.Label != "5 小时" || row.Summary.Remaining != statusText(live, false) {
-		t.Fatalf("置顶账号行与菜单栏额度不一致：%+v", row.Summary)
+	if row.Summary == nil || row.Summary != row.Weekly || row.Summary.Remaining != "0%" || row.FiveHour == nil || row.FiveHour.Remaining != statusText(live, false) {
+		t.Fatalf("双周期账号的周额度或顶栏五小时额度不符：%+v", row.Summary)
 	}
 	failing.Store(true)
 	cached := client.fetch(context.Background(), item, item.Path)

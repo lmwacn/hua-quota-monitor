@@ -84,10 +84,17 @@ func ask(title, initial string) string {
 	return strings.TrimSpace(answer)
 }
 
-func (c *menuController) activate(name string) error {
+func runningDesktops() ([]desktopApp, error) {
 	var apps []desktopApp
 	if err := json.Unmarshal([]byte(takeCString(C.desktop_apps())), &apps); err != nil {
-		return errors.New("无法确认 ChatGPT 是否正在运行")
+		return nil, errors.New("无法确认 ChatGPT 是否正在运行")
+	}
+	return apps, nil
+}
+func (c *menuController) activate(name string) error {
+	apps, err := runningDesktops()
+	if err != nil {
+		return err
 	}
 	if c.services.watch {
 		if len(apps) > 1 {

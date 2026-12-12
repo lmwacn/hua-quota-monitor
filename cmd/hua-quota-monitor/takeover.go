@@ -10,14 +10,18 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 type connectionState struct {
-	Failure  string `json:"failure,omitempty"`
-	Managed  bool   `json:"managed"`
-	Verified bool   `json:"verified"`
-	Busy     bool   `json:"busy"`
-	Problem  string `json:"problem,omitempty"`
+	ReloadState string `json:"reload_state,omitempty"`
+	ReloadHint  string `json:"reload_hint,omitempty"`
+	RetryReload bool   `json:"retry_reload,omitempty"`
+	Failure     string `json:"failure,omitempty"`
+	Managed     bool   `json:"managed"`
+	Verified    bool   `json:"verified"`
+	Busy        bool   `json:"busy"`
+	Problem     string `json:"problem,omitempty"`
 }
 
 func (c *menuController) hasTakeoverFile() bool {
@@ -116,7 +120,7 @@ func (c *menuController) takeoverReadyLocked() error {
 	return err
 }
 
-func (c *menuController) changeConnection(op string) (result error) {
+func (c *menuController) changeConnection(op string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.takeover.Busy {
@@ -125,20 +129,30 @@ func (c *menuController) changeConnection(op string) (result error) {
 		}
 		return errors.New("正在更新 Codex 配置，请稍后再试")
 	}
+	if op == "takeover-retry" {
+		if c.reload != nil && c.takeover.RetryReload {
+			c.reload.changed = time.Now()
+			c.startReloadLocked(c.reload)
+			c.renderLocked()
+		}
+		return nil
+	}
+	if op == "inspect" && c.reload != nil && !c.takeover.RetryReload {
+		return nil
+	}
 	if op == "gateway-toggle" && c.gateway.server == nil {
 		return c.gatewayActionLocked(op, profile{}, "")
 	}
 	stopping := op == "gateway-toggle" || op == "quit"
-	if stopping && c.gateway.server != nil {
-		g := c.gateway.server.Handler.(*modelGateway)
-		g.stopping.Store(true)
-		defer func() {
-			if result != nil {
-				g.stopping.Store(false)
+	if stopping && c.reload != nil && !c.takeover.Managed {
+		if c.takeover.RetryReload {
+			if !c.reload.signaled {
+				return errors.New("请先在路由页重试恢复直连，确认桌面任务已结束")
 			}
-		}()
-		if len(g.slots) > 0 {
-			return errors.New("仍有请求正在转发，请在请求结束后再关闭")
+			c.clearReloadLocked()
+		} else {
+			c.reload.stop = op
+			return nil
 		}
 	}
 	home := os.Getenv("CODEX_HOME")
@@ -177,6 +191,9 @@ func (c *menuController) changeConnection(op string) (result error) {
 		if stopping {
 			action = "restore"
 		}
+		if op != "inspect" {
+			c.clearReloadLocked()
+		}
 		c.takeover.Busy = true
 		c.renderLocked()
 		c.mu.Unlock()
@@ -210,9 +227,35 @@ func (c *menuController) changeConnection(op string) (result error) {
 				c.takeover.Verified = prior.Verified
 			}
 		}
+		if c.takeover.Problem == "" && (action == "enable" || action == "restore" && !managed || action == "resume" && managed && !c.takeover.Verified) {
+			c.scheduleReloadLocked(home, op)
+		}
 		c.renderLocked()
+		if stopping && c.reload != nil {
+			return nil
+		}
 		if stopping && managed {
 			return errors.New("请先恢复 Codex 原配置")
+		}
+	}
+	if stopping {
+		return c.finishStopLocked(op)
+	}
+	return nil
+}
+
+// 只在最终关闭时阻止新请求，等待旧后台空闲期间仍需转发同一任务的后续请求。
+func (c *menuController) finishStopLocked(op string) (result error) {
+	if c.gateway.server != nil {
+		g := c.gateway.server.Handler.(*modelGateway)
+		g.stopping.Store(true)
+		defer func() {
+			if result != nil {
+				g.stopping.Store(false)
+			}
+		}()
+		if len(g.slots) > 0 {
+			return errors.New("仍有请求正在转发，请在请求结束后再关闭")
 		}
 	}
 	if op == "gateway-toggle" {

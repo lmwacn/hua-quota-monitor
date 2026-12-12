@@ -18,6 +18,10 @@ func TestStatusPrefersFiveHours(t *testing.T) {
 	if got := statusText(result, false); got != "35%" {
 		t.Fatal(got)
 	}
+	row := panelAccountFor(profile{Name: "p"}, result, "p")
+	if row.FiveHour == nil || row.Weekly == nil || row.FiveHour.Remaining != "35%" || row.Weekly.Remaining != "90%" || row.Summary != row.Weekly {
+		t.Fatalf("双列额度重复或错位: %+v", row)
+	}
 	five = 100
 	if got := statusText(result, false); got != "0%" {
 		t.Fatal(got)

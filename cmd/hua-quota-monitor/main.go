@@ -41,6 +41,7 @@ type reloadError struct{ error }
 
 type menuController struct {
 	takeover     connectionState
+	reload       *desktopReload
 	preferences  preferences
 	inspecting   bool
 	inspectAgain bool
@@ -335,7 +336,7 @@ func windowText(window quotaWindow) string {
 
 func statusText(result quotaResult, showBalance bool) string {
 	title := "—"
-	if summary := summaryWindow(result.Windows, time.Now()); summary != nil && summary.Fraction != nil {
+	if summary := statusWindow(result.Windows, time.Now()); summary != nil && summary.Fraction != nil {
 		title = summary.Remaining
 	}
 	balance := numeric(mapAt(result.Usage, "credits")["balance"])
@@ -489,7 +490,7 @@ func (c *menuController) renderLocked() {
 
 func (c *menuController) change(work func() error) {
 	c.mu.Lock()
-	if c.mutating || c.loginCancel != nil {
+	if c.mutating || c.loginCancel != nil || c.takeover.Busy {
 		c.mu.Unlock()
 		displayMessage("账号操作进行中", "请等待当前操作完成。")
 		return
@@ -711,7 +712,7 @@ func handleMenuAction(value string) {
 			}
 			c.inspectSettings()
 		}()
-	case "quit", "gateway-toggle", "takeover-on", "takeover-off", "inspect-takeover":
+	case "quit", "gateway-toggle", "takeover-on", "takeover-off", "takeover-retry", "inspect-takeover":
 		go func() {
 			op := operation
 			switch op {

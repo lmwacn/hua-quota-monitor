@@ -30,11 +30,6 @@ type routeAccount struct {
 	roundRobin bool
 }
 
-type gatewayRoute struct {
-	account string
-	seen    time.Time
-}
-
 var errPrivacyModel = errors.New("本地隐私模型未就绪或推理失败，请检查模型安装；请求尚未发送")
 
 type modelGateway struct {
@@ -54,6 +49,8 @@ type modelGateway struct {
 
 	mu             sync.Mutex
 	sessions       map[string]gatewayRoute
+	persistMu      sync.Mutex
+	sessionFile    string
 	cooldown       map[string]time.Time
 	load           map[string]int
 	scores         map[string]int
@@ -238,21 +235,24 @@ func (g *modelGateway) availableCount(accounts []routeAccount) int {
 	return n
 }
 
-func (g *modelGateway) reserve(session string, bound bool, tried map[string]bool) (routeAccount, string) {
+func (g *modelGateway) reserve(previous gatewayRoute, bound bool, tried map[string]bool) (routeAccount, string) {
 	accounts := g.accounts()
 	now := time.Now()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for key, entry := range g.sessions {
-		if now.Sub(entry.seen) > 24*time.Hour {
-			delete(g.sessions, key)
+	oldID := ""
+	if previous.Account != "" {
+		for _, a := range accounts {
+			if g.accountHash(a.ID) == previous.Account {
+				oldID = a.ID
+				break
+			}
 		}
 	}
-	old := g.sessions[session]
 	sort.SliceStable(accounts, func(i, j int) bool {
 		a, b := accounts[i], accounts[j]
-		if (a.ID == old.account) != (b.ID == old.account) {
-			return a.ID == old.account
+		if (a.ID == oldID) != (b.ID == oldID) {
+			return a.ID == oldID
 		}
 		if g.load[a.ID] != g.load[b.ID] {
 			return g.load[a.ID] < g.load[b.ID]
@@ -261,7 +261,7 @@ func (g *modelGateway) reserve(session string, bound bool, tried map[string]bool
 	})
 	eligible := accounts[:0]
 	for _, a := range accounts {
-		if !tried[a.ID] && !g.cooldown[a.ID].After(now) && (!bound || old.account == a.ID) {
+		if !tried[a.ID] && !g.cooldown[a.ID].After(now) && (!bound || oldID == a.ID) {
 			eligible = append(eligible, a)
 		}
 	}
@@ -280,7 +280,7 @@ func (g *modelGateway) reserve(session string, bound bool, tried map[string]bool
 		g.lastRoundRobin = ""
 	}
 	switch {
-	case pick.ID == old.account:
+	case pick.ID == oldID:
 		strategy = "沿用原会话"
 	case pick.roundRobin:
 		// 用稳定的账号标识确定轮次，避免实时负载和界面排序改变顺序。
@@ -316,8 +316,23 @@ func (g *modelGateway) reserve(session string, bound bool, tried map[string]bool
 
 func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []byte, session string, bound bool, trace *routeEntry) {
 	tried := map[string]bool{}
+	previous := g.previousRoute(session)
+	native := strings.HasPrefix(r.URL.Path, nativePrefix+"/")
+	replay := previous.Replay
+	if native && bound && replay {
+		body, bound = portableHistory(body)
+	}
 	for r.Context().Err() == nil {
-		a, strategy := g.reserve(session, bound, tried)
+		a, strategy := g.reserve(previous, bound, tried)
+		if a.ID == "" && bound && !replay && native {
+			if portable, needsOwner := portableHistory(body); !needsOwner {
+				body, bound, replay = portable, false, true
+				a, strategy = g.reserve(previous, false, tried)
+				if a.ID != "" {
+					strategy = "续接历史 · " + strategy
+				}
+			}
+		}
 		if len(tried) == 0 {
 			trace.Strategy = strategy
 		} else {
@@ -325,14 +340,19 @@ func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []by
 		}
 		if a.ID == "" {
 			if bound {
-				gatewayError(w, 409, "原会话额度账号不可用，请新建会话")
+				if previous.Account == "" {
+					trace.Strategy = "缺少原会话绑定"
+					gatewayError(w, 409, "缺少原账号绑定，无法续接服务端引用或加密摘要，请回原线路继续")
+				} else {
+					gatewayError(w, 409, "原会话账号不可用，请检查参与路由、登录和额度")
+				}
 			} else {
 				gatewayError(w, 503, "暂无可用额度账号，请检查网关账号和额度")
 			}
 			return
 		}
 		tried[a.ID] = true
-		retry := g.attempt(w, r, body, session, a, trace)
+		retry := g.attempt(w, r, body, session, a, replay, trace)
 		g.mu.Lock()
 		g.load[a.ID]--
 		g.mu.Unlock()
@@ -342,7 +362,7 @@ func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []by
 	}
 }
 
-func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []byte, session string, a routeAccount, trace *routeEntry) bool {
+func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []byte, session string, a routeAccount, replay bool, trace *routeEntry) bool {
 	raw, err := readRegular(a.Path)
 	if err != nil {
 		return true
@@ -421,18 +441,9 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 		response.Header.Set("Content-Type", "application/json")
 	}
 	if success && session != "" {
-		g.mu.Lock()
-		if len(g.sessions) >= 4096 {
-			var oldest string
-			for k, v := range g.sessions {
-				if oldest == "" || v.seen.Before(g.sessions[oldest].seen) {
-					oldest = k
-				}
-			}
-			delete(g.sessions, oldest)
+		if err := g.rememberSession(session, a.ID, replay); err != nil {
+			trace.Strategy += " · 会话绑定未能保存"
 		}
-		g.sessions[session] = gatewayRoute{a.ID, time.Now()}
-		g.mu.Unlock()
 	}
 	w.Header().Set("Content-Type", response.Header.Get("Content-Type"))
 	w.Header().Set("Cache-Control", "no-store")

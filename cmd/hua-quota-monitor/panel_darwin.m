@@ -11,6 +11,22 @@ static const CGFloat TileHeight = 46;
 
 static const NSTimeInterval PageTransitionDuration = 0.18;
 
+static NSString *takeover_status(NSDictionary *connection, NSString *inactive) {
+    if ([connection[@"problem"] length]) return @"接管异常";
+    if ([connection[@"reload_state"] length]) return connection[@"reload_state"];
+    if (![connection[@"managed"] boolValue]) return inactive;
+    if ([connection[@"failure"] length]) return @"转发异常";
+    return [connection[@"verified"] boolValue] ? @"已接管" : @"已配置";
+}
+
+static NSColor *takeover_tint(NSString *state) {
+    if ([state hasSuffix:@"失败"] || [state hasSuffix:@"异常"]) return NSColor.systemRedColor;
+    if ([state isEqual:@"等待空闲"]) return NSColor.systemOrangeColor;
+    if ([state isEqual:@"已接管"] || [state isEqual:@"网关运行中"]) return [NSColor colorWithRed:0.04 green:0.48 blue:0.27 alpha:1];
+    if ([state isEqual:@"未接管"] || [state isEqual:@"网关已关闭"] || [state isEqual:@"处理中…"]) return NSColor.secondaryLabelColor;
+    return NSColor.systemBlueColor;
+}
+
 static CGFloat slide_position(CGFloat from, CGFloat to, NSTimeInterval start) {
     if (start <= 0) return to;
     CGFloat t = MIN(1, MAX(0, (NSProcessInfo.processInfo.systemUptime - start) / PageTransitionDuration));
@@ -644,10 +660,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     BOOL failed = [panel[@"gateway_error"] length] > 0;
     NSString *state = failed ? @"网关异常" : (running ? @"网关运行中" : @"网关已关闭");
     NSDictionary *connection = panel[@"takeover"];
-    if (running && !failed) {
-        if ([connection[@"problem"] length]) { state = @"接管异常"; failed = YES; }
-        else if ([connection[@"managed"] boolValue]) state = [connection[@"failure"] length] ? @"转发异常" : [connection[@"verified"] boolValue] ? @"已接管" : @"已配置";
-    }
+    if (!failed) state = takeover_status(connection, state);
     NSButton *status = button(content,state,NSMakeRect(PanelWidth-145,7,98,26),self,@selector(openRouting:));
     status.bordered = NO;
     status.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
@@ -655,10 +668,8 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     status.image = [status.image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:8 weight:NSFontWeightRegular]];
     status.imagePosition = NSImageLeading;
     status.imageHugsTitle = YES;
-    status.contentTintColor = failed ? NSColor.systemRedColor : (running ? [NSColor colorWithRed:0.04 green:0.48 blue:0.27 alpha:1] : NSColor.secondaryLabelColor);
-    if ([state isEqual:@"已配置"]) status.contentTintColor = NSColor.systemBlueColor;
-    if ([state isEqual:@"转发异常"]) status.contentTintColor = NSColor.systemRedColor;
-    status.toolTip = [connection[@"verified"] boolValue] ? @"已收到接管配置的成功请求，不代表所有会话都经过 Tide" : @"查看网关与路由";
+    status.contentTintColor = takeover_tint(state);
+    status.toolTip = connection[@"problem"] ?: connection[@"reload_hint"] ?: ([connection[@"verified"] boolValue] ? @"已收到接管配置的成功请求，不代表所有会话都经过 Tide" : @"查看网关与路由");
     TidePageTabs *tabs = [TidePageTabs segmentedControlWithLabels:@[@"账号", @"路由", @"设置"]
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(selectPage:)];
     tabs.segmentStyle = NSSegmentStyleRounded;
@@ -716,7 +727,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://github.com/lmwacn/codex-tide"]];
         return;
     }
-    if ([operation hasPrefix:@"takeover-"] || [operation hasPrefix:@"startup-"] || [operation hasPrefix:@"gateway-account:"] || [@[@"gateway-toggle",@"gateway-mask",@"balance"] containsObject:operation])
+    if ([operation isEqual:@"takeover-on"] || [operation isEqual:@"takeover-off"] || [operation hasPrefix:@"startup-"] || [operation hasPrefix:@"gateway-account:"] || [@[@"gateway-toggle",@"gateway-mask",@"balance"] containsObject:operation])
         sender.state = sender.state == NSControlStateValueOn ? NSControlStateValueOff : NSControlStateValueOn;
     quotaMenuAction((char *)operation.UTF8String);
 }
@@ -837,7 +848,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         y += 21;
     }
     [clients insertObject:@{@"title":@"接管 Codex", @"action":@"show-routes",
-        @"state":[panel[@"takeover"][@"managed"] boolValue] ? ([panel[@"takeover"][@"verified"] boolValue] ? @"已接管" : @"已配置") : ([prefs[@"desktop"] isEqual:@"配置冲突"] ? @"配置冲突" : @"前往路由")} atIndex:0];
+        @"state":takeover_status(panel[@"takeover"], [prefs[@"desktop"] isEqual:@"配置冲突"] ? @"配置冲突" : @"前往路由")} atIndex:0];
     y = [self addSettingsGroup:@"客户端接入" entries:clients accessory:nil to:document y:y];
     y = [self addSettingsGroup:@"通用" entries:other accessory:nil to:document y:y];
     NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
@@ -950,13 +961,30 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     take.target = self;
     take.action = @selector(settingAction:);
     [client addSubview:take];
-    NSString *result = busy ? @"处理中…" : problem ? @"请检查配置" : !managed ? @"未接管" : [connection[@"failure"] length] ? @"转发异常" : verified ? @"已接管" : @"已配置";
-    NSColor *tint = problem || [connection[@"failure"] length] ? NSColor.systemRedColor : managed && !busy ? (verified ? [NSColor colorWithRed:0.04 green:0.48 blue:0.27 alpha:1] : NSColor.systemBlueColor) : NSColor.secondaryLabelColor;
-    label(client,result,NSMakeRect(121,10,width-182,18),[NSFont systemFontOfSize:12 weight:NSFontWeightMedium],tint).alignment = NSTextAlignmentRight;
-    NSString *hint = !running ? @"先开启本地网关" : ![panel[@"available"] integerValue] ? @"暂无可用账号，请检查参与账号和额度" : managed ? (verified ? @"已收到新会话请求，旧会话可能仍走原线路" : @"保留 ChatGPT 登录，首个请求成功后显示已接管") : @"桌面端与 CLI 共用默认配置，保留当前登录";
-    if ([connection[@"failure"] length]) hint = connection[@"failure"];
-    if (problem) hint = connection[@"problem"];
-    label(client,hint,NSMakeRect(12,34,width-24,18),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor).toolTip = hint;
+    NSString *result = takeover_status(connection, @"未接管");
+    if (busy && !problem && ![connection[@"reload_state"] length]) result = @"处理中…";
+    label(client,result,NSMakeRect(121,10,width-182,18),[NSFont systemFontOfSize:12 weight:NSFontWeightMedium],takeover_tint(result)).alignment = NSTextAlignmentRight;
+    NSString *hint = !running ? @"先开启本地网关" : ![panel[@"available"] integerValue] ? @"暂无可用账号，请检查参与账号和额度" : managed ? (verified ? @"已收到新会话请求，旧会话可能仍走原线路" : @"在 Codex 发送新消息，确认请求经过 Tide") : @"桌面端与 CLI 共用默认配置，保留当前登录";
+    hint = connection[@"problem"] ?: connection[@"reload_hint"] ?: connection[@"failure"] ?: hint;
+    BOOL retry = !problem && [connection[@"retry_reload"] boolValue];
+    CGFloat hintWidth = width-24-(retry ? 48 : 0);
+    NSTextField *note = [NSTextField wrappingLabelWithString:hint];
+    note.font = [NSFont systemFontOfSize:11];
+    note.textColor = NSColor.secondaryLabelColor;
+    CGFloat hintHeight = MAX(18,ceil([note.cell cellSizeForBounds:NSMakeRect(0,0,hintWidth,CGFLOAT_MAX)].height)+2);
+    note.frame = NSMakeRect(12,34,hintWidth,hintHeight);
+    [client addSubview:note];
+    if (retry) {
+        NSButton *again = button(client,@"重试",NSMakeRect(width-54,30,44,23),self,@selector(settingAction:));
+        again.identifier = @"takeover-retry";
+        again.accessibilityLabel = @"重试连接 Codex 后台";
+        again.bordered = NO;
+        again.enabled = !busy;
+        again.contentTintColor = NSColor.controlAccentColor;
+        again.font = [NSFont systemFontOfSize:12];
+    }
+    [client setFrameSize:NSMakeSize(width,44+hintHeight)];
+    CGFloat statsTop = NSMaxY(client.frame)+13;
     NSDictionary *stats = panel[@"stats"];
     NSDictionary *tokens = stats[@"tokens"];
     NSInteger samples = [tokens[@"samples"] integerValue];
@@ -968,14 +996,14 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         [tokens[@"input"] longLongValue]+[tokens[@"output"] longLongValue]];
     CGFloat column = width/3;
     for (NSInteger i=0;i<6;i++) {
-        CGFloat left = i%3*column, top = 215+i/3*48;
+        CGFloat left = i%3*column, top = statsTop+i/3*48;
         NSTextField *number = label(document,values[i],NSMakeRect(left,top,column,21),[NSFont monospacedDigitSystemFontOfSize:[values[i] length]>9 ? 12 : 16 weight:NSFontWeightSemibold],NSColor.labelColor);
         number.alignment = NSTextAlignmentCenter;
         NSTextField *caption = label(document,titles[i],NSMakeRect(left,top+23,column,16),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor);
         caption.alignment = NSTextAlignmentCenter;
         if (i>=3) number.toolTip = caption.toolTip = i==5 ? speedHint : totalHint;
     }
-    CGFloat y = 311;
+    CGFloat y = statsTop+96;
     if ([stats[@"warning"] length]) {
         label(document,stats[@"warning"],NSMakeRect(6,y,width-12,17),[NSFont systemFontOfSize:11],NSColor.systemRedColor);
         y += 21;
@@ -1348,10 +1376,10 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             nextX += planWidth + 2;
         }
         NSString *emptyCaption = [account[@"unavailable"] boolValue] ? @"额度暂不可用" : @"暂无额度";
-        NSString *summary = quota_tile(row, account[@"summary"], NSMakeRect(width - tileWidth - 13, tileY, tileWidth, tileHeight), emptyCaption);
+        NSString *summary = quota_tile(row, dual ? account[@"weekly"] : account[@"summary"], NSMakeRect(width - tileWidth - 13, tileY, tileWidth, tileHeight), emptyCaption);
         if (dual) {
             NSString *shortWindow = quota_tile(row, account[@"five_hour"], NSMakeRect(13, tileY, tileWidth, tileHeight), emptyCaption);
-            summary = [NSString stringWithFormat:@"%@，%@", summary, shortWindow];
+            summary = [NSString stringWithFormat:@"%@，%@", shortWindow, summary];
         }
         NSString *subtitle = [meta componentsJoinedByString:@" · "];
         row.accessibilityRole = NSAccessibilityGroupRole;

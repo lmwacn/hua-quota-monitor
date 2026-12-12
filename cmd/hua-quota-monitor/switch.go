@@ -10,13 +10,13 @@ package main
 import "C"
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
+
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,24 +61,6 @@ func processArguments(pid int) ([][]byte, [][]byte, error) {
 		return nil, nil, errors.New("Codex 进程参数不完整")
 	}
 	return fields[1:count], fields[count:], nil
-}
-
-func isDesktopServer(args [][]byte) bool {
-	for len(args) >= 2 && (string(args[0]) == "-c" || string(args[0]) == "--config") {
-		args = args[2:]
-	}
-	if len(args) == 0 || string(args[0]) != "app-server" {
-		return false
-	}
-	if len(args) > 1 && !bytes.HasPrefix(args[1], []byte("-")) {
-		return false
-	}
-	for _, arg := range args[1:] {
-		if string(arg) == "--listen" || bytes.HasPrefix(arg, []byte("--listen=")) {
-			return false
-		}
-	}
-	return true
 }
 
 func pathInside(path, dir string) bool {
@@ -162,46 +144,6 @@ func desktopServers(app desktopApp, home string) (map[appServer]bool, error) {
 	return servers, nil
 }
 
-func rolloutBusy(path string, started time.Time) (bool, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer file.Close()
-	lines := bufio.NewScanner(file)
-	lines.Buffer(make([]byte, 65536), 64<<20)
-	busy := false
-	for lines.Scan() {
-		line := lines.Bytes()
-		if !bytes.Contains(line, []byte("task_started")) && !bytes.Contains(line, []byte("task_complete")) &&
-			!bytes.Contains(line, []byte("turn_aborted")) {
-			continue
-		}
-		var event struct {
-			Type      string    `json:"type"`
-			Timestamp time.Time `json:"timestamp"`
-			Payload   struct {
-				Type string `json:"type"`
-				Turn string `json:"turn_id"`
-				Root string `json:"root_turn_id"`
-			} `json:"payload"`
-		}
-		if err := json.Unmarshal(line, &event); err != nil {
-			return false, err
-		}
-		if event.Type != "event_msg" || (event.Payload.Root != "" && event.Payload.Root != event.Payload.Turn) {
-			continue
-		}
-		switch event.Payload.Type {
-		case "task_started":
-			busy = event.Timestamp.IsZero() || !event.Timestamp.Before(started.Add(-2*time.Second))
-		case "task_complete", "turn_aborted":
-			busy = false
-		}
-	}
-	return busy, lines.Err()
-}
-
 func serverBusy(server appServer, home string) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
@@ -275,33 +217,95 @@ func activateInDesktop(store accountStore, name string, app desktopApp, confirmR
 	if err := check(); err != nil {
 		return reloadError{err}
 	}
-	for server := range servers {
-		if err := syscall.Kill(server.PID, syscall.SIGTERM); err != nil {
-			return reloadError{fmt.Errorf("无法让 ChatGPT 重新连接，请正常退出再打开：%w", err)}
+	if err := restartServers(app, home, servers, func(stop func() error) error { return stop() }); err != nil {
+		return reloadError{err}
+	}
+	all, err := store.profiles(false)
+	if err != nil {
+		return reloadError{err}
+	}
+	for _, item := range all {
+		if item.Name == name && item.Active {
+			return nil
 		}
+	}
+	return reloadError{errors.New("登录文件在重连期间发生变化，请重新切换")}
+}
+
+func platformReload(home string, changed time.Time, commit func(func() error) error) error {
+	apps, err := runningDesktops()
+	if err != nil || len(apps) == 0 {
+		return err
+	}
+	if len(apps) != 1 {
+		return errors.New("检测到多个桌面实例，请关闭多余实例后重试")
+	}
+	home, err = filepath.EvalSymlinks(home)
+	if err != nil {
+		return err
+	}
+	app := apps[0]
+	servers, err := desktopServers(app, home)
+	if err != nil {
+		return err
+	}
+	if len(servers) == 0 {
+		return errors.New("未找到匹配的 Codex 后台，请打开桌面端后重试")
+	}
+	if len(servers) != 1 {
+		return errors.New("检测到多个 Codex 后台，请手动重开桌面端")
+	}
+	for server := range servers {
+		if server.Started.After(changed) {
+			return nil
+		}
+		for i := 0; i < 2; i++ {
+			busy, err := serverBusy(server, home)
+			if err != nil {
+				return errors.New("无法确认任务状态，请稍后重试")
+			}
+			if busy {
+				return errReloadBusy
+			}
+			if i == 0 {
+				time.Sleep(1500 * time.Millisecond)
+			}
+		}
+	}
+	return restartServers(app, home, servers, commit)
+}
+
+func restartServers(app desktopApp, home string, servers map[appServer]bool, commit func(func() error) error) error {
+	current, err := desktopServers(app, home)
+	if err != nil {
+		return err
+	}
+	if !maps.Equal(current, servers) {
+		return errors.New("后台进程已变化，请重试")
+	}
+	if err := commit(func() error {
+		for server := range servers {
+			if err := syscall.Kill(server.PID, syscall.SIGTERM); err != nil {
+				return fmt.Errorf("无法让 Codex 重新连接：%w", err)
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		time.Sleep(250 * time.Millisecond)
 		current, err := desktopServers(app, home)
 		if err != nil {
-			return reloadError{err}
+			return err
 		}
-		replacement := len(current) > 0
+		back := len(current) > 0
 		for server := range servers {
-			replacement = replacement && !current[server]
+			back = back && !current[server]
 		}
-		if replacement {
-			all, err := store.profiles(false)
-			if err != nil {
-				return reloadError{err}
-			}
-			for _, item := range all {
-				if item.Name == name && item.Active {
-					return nil
-				}
-			}
-			return reloadError{errors.New("登录文件在重连期间发生变化，请重新切换")}
+		if back {
+			return nil
 		}
-		time.Sleep(250 * time.Millisecond)
 	}
-	return reloadError{errors.New("ChatGPT 未在 10 秒内重新连接，请正常退出并重新打开")}
+	return errors.New("后台未在 10 秒内重连，请重新打开桌面端")
 }

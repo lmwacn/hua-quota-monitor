@@ -80,7 +80,7 @@ func scrubValue(v any, key string, words textMask, bound *bool, depth int, scan 
 	switch val := v.(type) {
 	case map[string]any:
 		kind, _ := val["type"].(string)
-		if kind == "item_reference" {
+		if kind == "item_reference" || (key == "conversation" && depth == 1) {
 			*bound = true
 		}
 		if (words != nil || scan != nil) && (kind == "input_image" || kind == "input_file" || kind == "input_audio") {
@@ -106,7 +106,7 @@ func scrubValue(v any, key string, words textMask, bound *bool, depth int, scan 
 		}
 	case string:
 		switch key {
-		case "previous_response_id", "encrypted_content", "file_id", "conversation", "container_id":
+		case "previous_response_id", "encrypted_content", "encrypted_function_args", "file_id", "conversation", "container_id":
 			if val != "" {
 				*bound = true
 			}
@@ -161,11 +161,86 @@ func scrubValue(v any, key string, words textMask, bound *bool, depth int, scan 
 		}
 		if next != val {
 			switch key {
-			case "model", "type", "name", "id", "call_id", "role", "previous_response_id", "encrypted_content", "file_id":
+			case "model", "type", "name", "id", "call_id", "role", "previous_response_id", "encrypted_content", "encrypted_function_args", "file_id":
 				return nil, errors.New("协议标识命中脱敏词，请调整词表或输入")
 			}
 		}
 		return next, nil
 	}
 	return v, nil
+}
+
+// 只重放已经脱敏的完整历史。模型的推理密文和有明文副本的输出不随账号迁移，
+// 压缩检查点、子任务密文、文件和服务端 ID 仍要求原账号。
+func portableHistory(body []byte) ([]byte, bool) {
+	if !bytes.Contains(body, []byte(`"encrypted_content"`)) {
+		return body, true
+	}
+	var doc map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if decoder.Decode(&doc) != nil {
+		return body, true
+	}
+	items, ok := doc["input"].([]any)
+	if !ok {
+		return body, true
+	}
+	kept := items[:0]
+	changed, hasMessage := false, false
+	for _, raw := range items {
+		item, _ := raw.(map[string]any)
+		kind, _ := item["type"].(string)
+		role, _ := item["role"].(string)
+		hasText := false
+		switch content := item["content"].(type) {
+		case string:
+			hasText = strings.TrimSpace(content) != ""
+		case []any:
+			for _, part := range content {
+				field, _ := part.(map[string]any)
+				if text, _ := field["text"].(string); strings.TrimSpace(text) != "" {
+					hasText = true
+					break
+				}
+			}
+		}
+		if role == "user" && (kind == "message" || kind == "") && hasText {
+			hasMessage = true
+		}
+		if seal, _ := item["encrypted_content"].(string); seal != "" {
+			switch kind {
+			case "reasoning":
+				changed = true
+				continue
+			case "message":
+				if hasText {
+					delete(item, "encrypted_content")
+					changed = true
+				}
+			case "function_call", "custom_tool_call", "web_search_call":
+				args, _ := item["arguments"].(string)
+				input, _ := item["input"].(string)
+				action, _ := item["action"].(map[string]any)
+				if (kind == "function_call" && args != "") || (kind == "custom_tool_call" && input != "") || (kind == "web_search_call" && len(action) != 0) {
+					delete(item, "encrypted_content")
+					changed = true
+				}
+			}
+		}
+		kept = append(kept, raw)
+	}
+	if !changed || !hasMessage {
+		return body, true
+	}
+	doc["input"] = kept
+	bound := false
+	if _, err := scrubValue(doc, "", nil, &bound, 0, nil, false); err != nil {
+		return body, true
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return body, true
+	}
+	return out, bound
 }
