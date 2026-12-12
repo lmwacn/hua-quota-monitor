@@ -83,7 +83,7 @@ func (q *rolloutQueue) drain(ctx context.Context) error {
 
 func (q *rolloutQueue) convert(ctx context.Context, index *historyIndex, id string) error {
 	marker := filepath.Join(q.dir(), id)
-	original, err := os.Lstat(marker)
+	original, err := rolloutIdentity(marker)
 	if err != nil {
 		return err
 	}
@@ -144,4 +144,17 @@ func (q *rolloutQueue) maintain() {
 		q.run(30*time.Second, false)
 		time.Sleep(2 * time.Minute)
 	}
+}
+
+// Windows 的路径 Stat 可能延迟到 SameFile 时才获取文件 ID，必须在替换前固定身份。
+func rolloutIdentity(path string) (os.FileInfo, error) {
+	f, err := openNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return info, err
 }

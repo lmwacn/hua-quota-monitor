@@ -54,7 +54,7 @@ func TestPortRollout(t *testing.T) {
 			if err := os.WriteFile(path, data, 0600); err != nil {
 				t.Fatal(err)
 			}
-			orig, err := os.Stat(path)
+			orig, err := rolloutIdentity(path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -62,8 +62,17 @@ func TestPortRollout(t *testing.T) {
 				t.Fatal(changed, err)
 			}
 			info, err := os.Stat(path)
-			if err != nil || os.SameFile(info, orig) || info.Mode().Perm() != orig.Mode().Perm() || !info.ModTime().Equal(orig.ModTime()) {
-				t.Fatal("未保留权限时间或未使用原子替换", err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if os.SameFile(info, orig) {
+				t.Fatal("未原子替换原文件")
+			}
+			if info.Mode().Perm() != orig.Mode().Perm() {
+				t.Fatal("权限变化", info.Mode().Perm(), orig.Mode().Perm())
+			}
+			if !info.ModTime().Equal(orig.ModTime()) {
+				t.Fatal("时间变化", info.ModTime(), orig.ModTime())
 			}
 			got, err := os.ReadFile(path)
 			if err != nil {
