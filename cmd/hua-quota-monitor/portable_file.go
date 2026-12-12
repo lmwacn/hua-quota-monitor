@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
@@ -130,6 +131,12 @@ func portRollout(ctx context.Context, home, path string) (bool, error) {
 		}
 		if !os.SameFile(info, now) || now.Size() != info.Size() || !now.ModTime().Equal(info.ModTime()) || info.Mode() != now.Mode() {
 			return errRolloutBusy
+		}
+		// Windows 即使授予共享删除权限，MoveFileEx 仍可能拒绝覆盖打开的目标。
+		if runtime.GOOS == "windows" {
+			if err := file.Close(); err != nil {
+				return err
+			}
 		}
 		return replacePrivate(tmp.Name(), path)
 	})
