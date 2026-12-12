@@ -65,6 +65,13 @@ static QuotaPanelView *panel_view(NSRect frame) {
     return [[[QuotaPanelView alloc] initWithFrame:frame] autorelease];
 }
 
+static QuotaPanelView *popover_surface(NSRect frame) {
+    QuotaPanelView *view = panel_view(frame);
+    view.fill = NSColor.whiteColor;
+    view.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+    return view;
+}
+
 static NSTextField *label(NSView *parent, NSString *text, NSRect frame, NSFont *font,
                          NSColor *color) {
     NSTextField *field = [NSTextField labelWithString:text ?: @""];
@@ -364,6 +371,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     }
     if (!_popover) {
         _popover = [[NSPopover alloc] init];
+        _popover.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
         _popover.behavior = NSPopoverBehaviorApplicationDefined;
         _popover.delegate = self;
         _popover.contentViewController = [[[NSViewController alloc] init] autorelease];
@@ -509,7 +517,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     y = [self addSettingsGroup:@"通用" entries:other to:document y:y];
     [document setFrameSize:NSMakeSize(width,y)];
     CGFloat height = MIN(AccountsHeightLimit,y);
-    QuotaPanelView *content = panel_view(NSMakeRect(0,0,PanelWidth,AccountsTop+height+35));
+    QuotaPanelView *content = popover_surface(NSMakeRect(0,0,PanelWidth,AccountsTop+height+35));
     [self addNavigationTo:content];
     [self addFooterTo:content y:AccountsTop+height];
     _scroll = panel_scroll(document, height);
@@ -569,7 +577,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     for (NSDictionary *account in self.accounts) {
         if ([account[@"name"] isEqualToString:target]) { name = account[@"label"]; break; }
     }
-    QuotaPanelView *content = panel_view(NSMakeRect(0, 0, 212, 86));
+    QuotaPanelView *content = popover_surface(NSMakeRect(0, 0, 212, 86));
     label(content, [NSString stringWithFormat:@"切换到「%@」？", name], NSMakeRect(10, 8, 192, 21),
           [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold], NSColor.labelColor);
     label(content, _model[@"panel"][@"switch_message"], NSMakeRect(12, 33, 188, 18),
@@ -585,6 +593,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     confirm.contentTintColor = NSColor.whiteColor;
     confirm.identifier = target;
     _switchPopover = [[NSPopover alloc] init];
+    _switchPopover.appearance = content.appearance;
     _switchPopover.behavior = NSPopoverBehaviorApplicationDefined;
     _switchPopover.animates = !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     _switchPopover.contentViewController = [[[NSViewController alloc] init] autorelease];
@@ -815,7 +824,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     [document setFrameSize:NSMakeSize(width, y)];
     CGFloat displayHeight = MIN(y, AccountsHeightLimit);
     CGFloat footerY = AccountsTop + displayHeight;
-    QuotaPanelView *content = panel_view(NSMakeRect(0, 0, panelWidth, footerY + 34));
+    QuotaPanelView *content = popover_surface(NSMakeRect(0, 0, panelWidth, footerY + 34));
     [self addNavigationTo:content];
     _scroll = panel_scroll(document, displayHeight);
     [content addSubview:_scroll];
