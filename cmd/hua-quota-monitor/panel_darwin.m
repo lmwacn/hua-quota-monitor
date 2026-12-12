@@ -9,6 +9,38 @@ static const CGFloat RowHeight = 96;
 static const CGFloat TileHeight = 84;
 
 
+@interface TideScroller : NSScroller
+@end
+
+@implementation TideScroller
++ (BOOL)isCompatibleWithOverlayScrollers { return YES; }
+
+- (void)drawKnob {
+    NSRect knob = [self rectForPart:NSScrollerKnob];
+    if (NSIsEmptyRect(knob)) return;
+    BOOL contrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
+    CGFloat width = contrast ? 4 : 3;
+    NSRect mark = NSMakeRect(NSMaxX(knob) - width - 1, NSMinY(knob), width, NSHeight(knob));
+    [[NSColor.labelColor colorWithAlphaComponent:contrast ? 0.65 : 0.27] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:mark xRadius:width / 2 yRadius:width / 2] fill];
+}
+
+- (void)drawRect:(NSRect)dirtyRect { [self drawKnob]; }
+@end
+
+static NSScrollView *panel_scroll(NSView *document, CGFloat height) {
+    // 仅将滚动区域延伸到右边距，卡片宽度和滑块的原生拖动区域保持独立。
+    CGFloat width = NSWidth(document.frame) + PanelInset - 2;
+    NSScrollView *scroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(PanelInset, AccountsTop, width, height)] autorelease];
+    scroll.drawsBackground = NO;
+    scroll.scrollerStyle = NSScrollerStyleOverlay;
+    scroll.verticalScroller = [[[TideScroller alloc] initWithFrame:NSMakeRect(0, 0, 12, height)] autorelease];
+    scroll.hasVerticalScroller = NSHeight(document.frame) > height;
+    scroll.autohidesScrollers = YES;
+    scroll.documentView = document;
+    return scroll;
+}
+
 @interface QuotaPanelView : NSView
 @property(nonatomic, retain) NSColor *fill;
 @property(nonatomic) CGFloat cornerRadius;
@@ -454,12 +486,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     CGFloat height = MIN(AccountsHeightLimit,y);
     QuotaPanelView *content = panel_view(NSMakeRect(0,0,PanelWidth,AccountsTop+height+6));
     [self addNavigationTo:content];
-    _scroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(PanelInset,AccountsTop,width,height)] autorelease];
-    _scroll.drawsBackground = NO;
-    _scroll.hasVerticalScroller = YES;
-    _scroll.scrollerStyle = NSScrollerStyleOverlay;
-    _scroll.autohidesScrollers = YES;
-    _scroll.documentView = document;
+    _scroll = panel_scroll(document, height);
     [content addSubview:_scroll];
     return content;
 }
@@ -770,12 +797,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     CGFloat footerY = AccountsTop + displayHeight;
     QuotaPanelView *content = panel_view(NSMakeRect(0, 0, panelWidth, footerY + 34));
     [self addNavigationTo:content];
-    _scroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(PanelInset, AccountsTop, width, displayHeight)] autorelease];
-    _scroll.drawsBackground = NO;
-    _scroll.hasVerticalScroller = y > displayHeight;
-    _scroll.scrollerStyle = NSScrollerStyleOverlay;
-    _scroll.autohidesScrollers = YES;
-    _scroll.documentView = document;
+    _scroll = panel_scroll(document, displayHeight);
     [content addSubview:_scroll];
     NSString *status = @"等待首次刷新";
     if ([panel[@"updating"] boolValue]) status = @"正在刷新…";
