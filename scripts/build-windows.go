@@ -40,8 +40,10 @@ func notices() ([]byte, error) {
 	if err := include("Go", filepath.Join(runtime.GOROOT(), "LICENSE")); err != nil {
 		return nil, err
 	}
-	if err := include("Magpie / AstrLink Guard", "internal/guard/LICENSE"); err != nil {
-		return nil, err
+	for _, name := range []string{"NOTICE", "LICENSE", "Apache-2.0.txt"} {
+		if err := include("Magpie / "+name, "internal/magpie/"+name); err != nil {
+			return nil, err
+		}
 	}
 	// 只收集实际链接的模块，新增依赖缺许可证时让构建明确失败。
 	output, err := command("amd64", "list", "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}|{{.Dir}}{{end}}{{end}}", application).Output()

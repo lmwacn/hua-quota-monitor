@@ -137,6 +137,7 @@ button.switch[aria-checked=true]:hover:enabled,.dialog .primary:hover:enabled { 
 .setting + .setting { border-top:1px solid var(--line); border-radius:0 }
 .setting svg { color:var(--secondary) }
 .setting .name { flex:1 }
+.setting[data-action="compression-model"] .muted { max-width:56% }
 .setting select { max-width:56%; background:#e5e5e8; padding:3px 4px; font-size:12px }
 .model-state { margin:-3px 12px 10px }
 #shade { position:fixed; inset:0; z-index:10 }

@@ -175,3 +175,51 @@ func TestLocalCompressLegacySeal(t *testing.T) {
 		t.Fatal("旧版摘要丢失", err)
 	}
 }
+
+func TestSummaryCooldown(t *testing.T) {
+	var calls atomic.Int32
+	g := newNativeGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(503)
+	})
+	g.compression = func() (string, string) { return "smart", "" }
+	call := func(session, model string, want int32) {
+		t.Helper()
+		w := nativeCall(g, "POST", "/responses", strings.NewReader(strings.Replace(compactTurn, "normal", model, 1)), func(r *http.Request) { r.Header.Set("Session-Id", session) })
+		if w.Code != 200 || !strings.Contains(w.Body.String(), tideSummaryMark) || calls.Load() != want {
+			t.Fatalf("本地摘录 HTTP %d，模型请求 %d，预期 %d", w.Code, calls.Load(), want)
+		}
+	}
+	for i := int32(1); i <= 3; i++ {
+		call("a", "x", i)
+	}
+	call("a", "x", 3)
+	call("b", "x", 4)
+	call("a", "y", 5)
+	call("a", "x", 5)
+}
+
+func TestSummaryGuardReset(t *testing.T) {
+	var f compactFails
+	for _, code := range []int{401, 403, 500, 500} {
+		f.failed("a", code)
+	}
+	if f.held("a") {
+		t.Fatal("授权失败不应计数")
+	}
+	f.done("a")
+	f.failed("a", 502)
+	if f.held("a") {
+		t.Fatal("成功摘要应清零")
+	}
+	f.failed("a", 502)
+	f.failed("a", 502)
+	if !f.held("a") {
+		t.Fatal("未暂停重复请求")
+	}
+	f.m["a"] = compactFail{n: 3, last: time.Now().Add(-5 * time.Minute)}
+	f.failed("a", 502)
+	if f.held("a") {
+		t.Fatal("暂停过期后应重新计数")
+	}
+}

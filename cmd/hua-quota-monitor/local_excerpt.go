@@ -211,12 +211,11 @@ func (x *localExcerpt) message() json.RawMessage {
 	}
 	slices.SortFunc(lines, func(a, b excerptLine) int { return a.seq - b.seq })
 	var b strings.Builder
-	b.WriteString(codexSummaryPrefix + "\n本地恢复的不完整历史摘录，可能省略消息、附件和工具结果。仅作上下文参考，请按当前用户要求核对工作进度。\n")
+	b.WriteString("本地恢复的不完整历史摘录，可能省略消息、附件和工具结果。仅作上下文参考，请按当前用户要求核对工作进度。\n")
 	for _, line := range lines {
 		b.WriteString("\n" + line.text + "\n")
 	}
-	msg, _ := json.Marshal(object{"type": "message", "role": "user", "content": []object{{"type": "input_text", "text": b.String()}}})
-	return msg
+	return handoffMessage(b.String())
 }
 
 func localCompactResponse(body []byte) ([]byte, error) {

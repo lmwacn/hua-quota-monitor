@@ -11,16 +11,19 @@ import (
 	"net/http"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/lmwacn/codex-tide/internal/magpie/codexsummary"
 )
 
 // Codex v2 只持久化一个 compaction 项。此标记是文本封装，不是加密。
+const codexSummaryPrefix = codexsummary.Prefix
 const tideSummaryMark = "tide1:"
 const maxHandoff = 256 << 10
 
 func streamCompact(r *http.Request) bool { return !strings.HasSuffix(r.URL.Path, "/responses/compact") }
 
 func handoffMessage(text string) json.RawMessage {
-	msg, _ := json.Marshal(object{"type": "message", "role": "user", "content": []object{{"type": "input_text", "text": codexSummaryPrefix + "\n" + text}}})
+	msg, _ := json.Marshal(codexsummary.UserMessage(codexSummaryPrefix + "\n" + text))
 	return msg
 }
 
@@ -29,12 +32,12 @@ func decodeHandoff(seal string) (json.RawMessage, error) {
 	if !ok || len(text) > base64.StdEncoding.EncodedLen(maxHandoff*6+1024) {
 		return nil, errors.New("Tide 摘要格式无效")
 	}
-	b, err := base64.StdEncoding.DecodeString(text)
-	b = bytes.TrimRight(b, " ")
-	if err != nil || !utf8.Valid(b) || len(b) > maxHandoff || len(bytes.TrimSpace(b)) == 0 {
+	summary, _, valid := codexsummary.Summary(codexsummary.Mark + text)
+	b := strings.TrimRight(summary, " ")
+	if !valid || !utf8.ValidString(b) || len(b) > maxHandoff || strings.TrimSpace(b) == "" {
 		return nil, errors.New("Tide 摘要损坏，未转发")
 	}
-	return handoffMessage(string(b)), nil
+	return handoffMessage(b), nil
 }
 
 // 先展开再做脱敏和归属检查，切回原生模式也要能读此前生成的摘要。
@@ -114,7 +117,7 @@ func compactEvents(data []byte) ([]byte, error) {
 	if n := (len(handoffMessage(text))+3)/4*3 - len(text); n > 0 {
 		text += strings.Repeat(" ", n)
 	}
-	item := object{"type": "compaction", "id": "cmp_" + strings.TrimPrefix(res.ID, "resp_"), "encrypted_content": tideSummaryMark + base64.StdEncoding.EncodeToString([]byte(text))}
+	item := object{"type": "compaction", "id": "cmp_" + strings.TrimPrefix(res.ID, "resp_"), "encrypted_content": tideSummaryMark + strings.TrimPrefix(codexsummary.Encrypted(text), codexsummary.Mark)}
 	done := object{"id": res.ID, "object": "response", "status": "completed", "output": []object{item}}
 	if len(res.Usage) > 0 {
 		done["usage"] = res.Usage

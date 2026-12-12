@@ -52,6 +52,8 @@
     link:"M9 14l6-6m-6 1 5-5a4 4 0 0 1 6 6l-4 4M8 10l-4 4a4 4 0 0 0 6 6l5-5",
     download:"M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
     bar:"M2 6h20v12H2zM6 12h2m4 0h6",
+    compress:"M3 3l7 7M4 10h6V4M21 21l-7-7m0 6v-6h6",
+    document:"M5 2h9l5 5v15H5z M14 2v6h5 M9 12h6m-6 4h6",
     move:"M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"
   };
   function icon(name, filled = false) {
@@ -376,42 +378,35 @@
       send("gateway-compression-model:"+(name || "follow"));
     };
     input.onkeydown = e => {if (e.key==="Enter" && !e.isComposing) save();};
-    box.append(el("h3","","压缩模型"),el("p","","输入模型 ID，仅用于智能压缩。留空则跟随当前模型。"),
+    box.append(el("h3","","压缩模型"),el("p","","输入模型 ID，仅用于自动生成摘要。留空则跟随当前模型。"),
       input,row(button("取消","",dismiss),button("保存","primary",save)));
     openPopup(trigger,box,"压缩模型");
     input.select();
   }
 
-  function compressionCard(busy) {
-    const card = el("section","card"), head = row(el("h2","","上下文管理"));
-    head.classList.add("split");
-    const index = ["smart","native","local"].indexOf(panel.compression_mode || "smart");
-    if (index===0) {
-      const name = panel.compression_model || "跟随当前模型";
-      const edit = describe(button(name+" ›","link truncate",editCompressionModel,busy),"压缩模型，"+name);
-      edit.style.maxWidth = "65%";
-      edit.dataset.action = "compression-model";
-      head.append(edit);
+  function compressionSettings(busy) {
+    const mode = panel.compression_mode || "smart";
+    function option(title, symbol, value) {
+      const on = mode===value;
+      const control = toggle(title,on,()=>send("gateway-compression:"+(on?"smart":value)),busy || (!on && mode!=="smart"));
+      control.dataset.action = "compression-"+value;
+      control.setAttribute("aria-describedby","compression-hint");
+      return setting(title,symbol,control);
     }
-    const modes = el("div","segments strategy");
-    modes.style.setProperty("--index",index);
-    modes.setAttribute("role","group");
-    modes.setAttribute("aria-label","上下文压缩方式");
-    modes.setAttribute("aria-describedby","compression-hint");
-    ["smart","native","local"].forEach((mode,i) => {
-      const control = button(["智能压缩","原生压缩","本地压缩"][i],"","gateway-compression:"+mode,busy);
-      control.setAttribute("aria-pressed",i===index);
-      modes.append(control);
-    });
-    const shared = "恢复旧会话时可将本机摘录发给参与账号。会话关闭后自动转换，转换前需通过 Tide 续接。";
-    const hint = el("p","description muted",[
-      "调用一次模型，失败时改用本地摘录。"+shared,
-      "由 Codex 原生压缩。加密摘要可能只能由原账号续接。",
-      "仅在本机摘录，不调用模型压缩。"+shared
-    ][index]);
+    const rows = [option("原生压缩","compress","native"),option("仅本地摘录","document","local")];
+    if (mode==="smart") {
+      const edit = setting("压缩模型","chip",editCompressionModel,panel.compression_model || "跟随当前模型");
+      edit.disabled = !!busy;
+      edit.dataset.action = "compression-model";
+      rows.push(edit);
+    }
+    group("高级 · 上下文压缩",...rows);
+    const shared = "续接时摘录可能发给参与账号。";
+    const hint = el("p","muted model-state",mode==="native" ?
+      "由 Codex 原生压缩，加密摘要可能只能由原账号续接。" :
+      (mode==="local" ? "在本机摘录，不调用模型压缩。" : "自动生成摘要，会消耗模型额度。失败时改用本地摘录。")+shared);
     hint.id = "compression-hint";
-    card.append(head,modes,hint);
-    return card;
+    main.append(hint);
   }
 
   function requestHistory(rows) {
@@ -473,7 +468,7 @@
       toggle("接管 Codex",c.managed,c.managed?"takeover-off":"takeover-on",c.busy || (!c.managed && (!running || !panel.available)))),
       el("p","description muted",c.problem || c.reload_hint || c.failure || hint));
     if (c.retry_reload && !c.problem) take.append(describe(button("重试","link","takeover-retry",c.busy),"重试连接 Codex 后台"));
-    main.append(gateway,take,compressionCard(c.busy));
+    main.append(gateway,take);
     const stats = panel.stats || {}, t = stats.tokens || {};
     const numbers = el("div","stats");
     const values = [stats.count??0,stats.success,stats.average,t.samples?t.input:null,t.samples?t.output:null,t.speed];
@@ -530,6 +525,7 @@
       takeoverStatus(state,[prefs.desktop==="配置冲突"?"配置冲突":"前往路由"])[0])];
     if (action("gateway-profile")) clients.push(setting("安装独立 CLI 配置","terminal","gateway-profile",prefs.cli||"检测中…"));
     group("客户端接入",...clients);
+    compressionSettings(state.busy);
     const general = [];
     if (action("sync")) general.push(setting(action("sync").title,"refresh","sync"));
     if (action("balance")) general.push(setting("悬浮条显示点数","bar",toggle("悬浮条显示点数",action("balance").checked,"balance")));
@@ -598,7 +594,7 @@
     for (const node of [primary,$("#quit"),$("#stamp")]) node.hidden=!notice.hidden;
     // 其他页的请求进度不重建当前页，保持焦点、滚动和选择。
     const relevant = page===0 ? [panel.accounts,panel.account_busy,panel.gateway_running,panel.weighted,panel.updated,panel.has_error,panel.updating] :
-      page===2 ? [panel.settings,panel.preferences,panel.installing,panel.takeover,model.widget] : panel;
+      page===2 ? [panel.settings,panel.preferences,panel.installing,panel.takeover,panel.compression_mode,panel.compression_model,model.widget] : panel;
     const nextSignature = JSON.stringify(relevant);
     if (signature!==nextSignature || !prior.accounts) render();
     signature=nextSignature;

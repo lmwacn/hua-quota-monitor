@@ -33,6 +33,7 @@ type routeAccount struct {
 var errPrivacyModel = errors.New("本地隐私模型未就绪或推理失败，请检查模型安装；请求尚未发送")
 
 type modelGateway struct {
+	compactFails                  compactFails
 	portQueue                     *rolloutQueue
 	snapshot                      historySnapshot
 	historyWarning                atomic.Bool
@@ -197,8 +198,24 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		portable = unary || trigger
 	}
+	if session != "" {
+		bucket := &g.turns[sha256.Sum256([]byte(session))[0]%64]
+		bucket.Lock()
+		defer bucket.Unlock()
+	}
 	if portable {
-		if mode == "local" {
+		if model != "" && mode != "local" {
+			trace.Model = routeModel(model)
+		}
+		key := ""
+		if session != "" && trace.Model != "" && mode != "local" {
+			key = trace.Model + "\x00" + session
+		}
+		held := g.compactFails.held(key)
+		if mode == "local" || held {
+			if held {
+				trace.Strategy = "模型摘要连续失败，暂停调用"
+			}
 			if bound && mayHaveCheckpoint(body) {
 				body, _, err = g.restoreSummary(r, body, mask, &trace, nil)
 				if err != nil {
@@ -207,25 +224,28 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if !g.serveLocalCompact(w, r, body, &trace) {
-				gatewayError(w, 409, "缺少可摘录的对话或存在原账号专属引用，请改用智能或原生压缩")
+				if held {
+					gatewayError(w, 400, "模型摘要连续失败且无法本地摘录，请稍后重试或更换压缩模型")
+				} else {
+					gatewayError(w, 409, "缺少可摘录的对话或存在原账号专属引用，请关闭仅本地摘录或使用原生压缩")
+				}
 			}
 			return
 		}
+		defer func() {
+			if trace.compactStatus == http.StatusOK {
+				g.compactFails.done(key)
+			} else if trace.compactStatus != 0 && r.Context().Err() == nil {
+				g.compactFails.failed(key, trace.compactStatus)
+			}
+		}()
 		body, err = portableSummaryRequest(body, model)
-		if model != "" {
-			trace.Model = routeModel(model)
-		}
 	} else if unary {
 		body, err = compactRequest(body)
 	}
 	if err != nil {
 		gatewayError(w, 400, err.Error())
 		return
-	}
-	if session != "" {
-		bucket := &g.turns[sha256.Sum256([]byte(session))[0]%64]
-		bucket.Lock()
-		defer bucket.Unlock()
 	}
 	g.forward(w, r, body, session, bound, &trace, mask, portable)
 }
@@ -531,6 +551,9 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 	}
 	trace.Accounts = append(trace.Accounts, name)
 	g.notifyRoute(*trace)
+	if portable {
+		trace.compactStatus = http.StatusBadGateway
+	}
 	response, err := g.client.Do(req)
 	if err != nil {
 		if portable && g.serveLocalCompact(w, r, body, trace) {
@@ -540,6 +563,9 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 		return false
 	}
 	defer response.Body.Close()
+	if portable && response.StatusCode >= 400 {
+		trace.compactStatus = response.StatusCode
+	}
 	trace.Accounts[len(trace.Accounts)-1] = fmt.Sprintf("%s (%d)", name, response.StatusCode)
 	native := strings.HasPrefix(r.URL.Path, nativePrefix+"/")
 	if native && !retried && refusedSeal(response) {
@@ -634,6 +660,9 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 			response.Header.Set("Content-Type", "text/event-stream")
 		} else {
 			response.Header.Set("Content-Type", "application/json")
+		}
+		if portable {
+			trace.compactStatus = http.StatusOK
 		}
 		if native && !portable && g.rememberCheckpoints(result, a.ID) != nil {
 			trace.Strategy += " · 摘要归属保存失败"

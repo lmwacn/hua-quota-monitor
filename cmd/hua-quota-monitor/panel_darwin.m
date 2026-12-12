@@ -456,10 +456,10 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         return old[key] != next[key] && ![old[key] isEqual:next[key]];
     };
     BOOL routesChanged = changed(@"routes") || changed(@"stats") || changed(@"available") ||
-        changed(@"participating") || changed(@"weighted") || changed(@"round_robin") ||
-        changed(@"compression_mode") || changed(@"compression_model");
+        changed(@"participating") || changed(@"weighted") || changed(@"round_robin");
     BOOL quotaChanged = changed(@"weighted") || changed(@"gateway_running") || changed(@"accounts") || changed(@"updated") || changed(@"account_busy") || changed(@"has_error") || changed(@"additions") || changed(@"switch_message");
-    BOOL settingsChanged = changed(@"settings") || changed(@"preferences") || changed(@"installing");
+    BOOL settingsChanged = changed(@"settings") || changed(@"preferences") || changed(@"installing") ||
+        changed(@"compression_mode") || changed(@"compression_model");
     BOOL updatingChanged = changed(@"takeover") || changed(@"updating") || changed(@"notice") || changed(@"gateway_running") || changed(@"gateway_error");
     if (_model != model) {
         NSString *oldTop = [self.accounts firstObject][@"name"];
@@ -736,7 +736,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://github.com/lmwacn/codex-tide"]];
         return;
     }
-    if ([operation isEqual:@"takeover-on"] || [operation isEqual:@"takeover-off"] || [operation hasPrefix:@"startup-"] || [operation hasPrefix:@"gateway-account:"] || [@[@"gateway-toggle",@"gateway-mask",@"balance"] containsObject:operation])
+    if ([operation hasPrefix:@"gateway-compression:"] || [operation isEqual:@"takeover-on"] || [operation isEqual:@"takeover-off"] || [operation hasPrefix:@"startup-"] || [operation hasPrefix:@"gateway-account:"] || [@[@"gateway-toggle",@"gateway-mask",@"balance"] containsObject:operation])
         sender.state = sender.state == NSControlStateValueOn ? NSControlStateValueOff : NSControlStateValueOn;
     quotaMenuAction((char *)operation.UTF8String);
 }
@@ -766,7 +766,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         NSDictionary *symbols = @{@"startup-on":@"power", @"startup-off":@"power", @"github":@"link", @"release":@"arrow.down.circle", @"gateway-mask":@"lock.shield",
             @"model":@"cpu", @"show-routes":@"desktopcomputer", @"gateway-profile":@"terminal",
             @"balance":@"menubar.rectangle", @"sync":@"arrow.triangle.2.circlepath"};
-        NSString *symbol = symbols[[op hasPrefix:@"check-release:"] ? @"release" : (op ?: @"model")];
+        NSString *symbol = entry[@"symbol"] ?: symbols[[op hasPrefix:@"check-release:"] ? @"release" : (op ?: @"model")];
         if (symbol && (op || !entry)) {
             NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil]];
             icon.frame = NSMakeRect(10,row+5,20,20);
@@ -779,18 +779,22 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             [card addSubview:accessory];
             continue;
         }
-        if ([op hasPrefix:@"startup-"] || [op isEqual:@"gateway-mask"] || [op isEqual:@"balance"]) {
+        if ([op hasPrefix:@"startup-"] || [op hasPrefix:@"gateway-compression:"] || [op isEqual:@"gateway-mask"] || [op isEqual:@"balance"]) {
             NSSwitch *control = [[[NSSwitch alloc] initWithFrame:NSMakeRect(width-46,row+4,36,22)] autorelease];
             control.controlSize = NSControlSizeSmall;
             control.state = [entry[@"checked"] boolValue];
+            control.enabled = ![entry[@"disabled"] boolValue];
             control.identifier = op;
             control.accessibilityLabel = name;
+            control.accessibilityHelp = entry[@"help"];
             control.target = self;
             control.action = @selector(settingAction:);
-            label(card,name,NSMakeRect(38,row+6,width-96,18),[NSFont systemFontOfSize:13],NSColor.labelColor);
+            label(card,name,NSMakeRect(38,row+6,width-96,18),[NSFont systemFontOfSize:13],control.enabled ? NSColor.labelColor : NSColor.disabledControlTextColor);
             [card addSubview:control];
         } else if (op) {
-            NSButton *control = [NSButton buttonWithTitle:name target:self action:@selector(settingAction:)];
+            BOOL editModel = [op isEqual:@"compression-model"];
+            NSButton *control = [NSButton buttonWithTitle:name target:self action:editModel ? @selector(editCompressionModel:) : @selector(settingAction:)];
+            control.enabled = ![entry[@"disabled"] boolValue];
             control.bordered = NO;
             control.image = [NSImage imageWithSystemSymbolName:@"chevron.right" accessibilityDescription:nil];
             control.imagePosition = NSImageRight;
@@ -799,6 +803,10 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             control.lineBreakMode = NSLineBreakByTruncatingTail;
             control.identifier = op;
             control.toolTip = name;
+            if (editModel) {
+                control.accessibilityValue = entry[@"state"];
+                control.toolTip = entry[@"state"];
+            }
             if ([entry[@"state"] length]) {
                 label(card,entry[@"state"],NSMakeRect(width-135,row+7,98,16),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor).alignment = NSTextAlignmentRight;
             }
@@ -859,6 +867,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     [clients insertObject:@{@"title":@"接管 Codex", @"action":@"show-routes",
         @"state":takeover_status(panel[@"takeover"], [prefs[@"desktop"] isEqual:@"配置冲突"] ? @"配置冲突" : @"前往路由")} atIndex:0];
     y = [self addSettingsGroup:@"客户端接入" entries:clients accessory:nil to:document y:y];
+    y = [self addCompressionSettingsTo:document y:y];
     y = [self addSettingsGroup:@"通用" entries:other accessory:nil to:document y:y];
     NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
     NSMutableArray *about = [NSMutableArray array];
@@ -901,22 +910,43 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     return [panel[@"weighted"] boolValue] ? 1 : 0;
 }
 
-- (NSInteger)compressionIndex {
-    NSString *mode = _model[@"panel"][@"compression_mode"];
-    if ([mode isEqual:@"native"]) return 1;
-    return [mode isEqual:@"local"] ? 2 : 0;
-}
-
-- (void)changeCompression:(NSSegmentedControl *)sender {
-    NSString *mode = @[@"smart", @"native", @"local"][sender.selectedSegment];
-    sender.selectedSegment = [self compressionIndex];
-    quotaMenuAction((char *)[@"gateway-compression:" stringByAppendingString:mode].UTF8String);
+- (CGFloat)addCompressionSettingsTo:(NSView *)document y:(CGFloat)y {
+    NSDictionary *panel = _model[@"panel"];
+    NSString *mode = panel[@"compression_mode"];
+    BOOL native = [mode isEqual:@"native"], local = [mode isEqual:@"local"];
+    BOOL busy = [panel[@"takeover"][@"busy"] boolValue];
+    NSString *hint = @"由 Codex 原生压缩，加密摘要可能只能由原账号续接。";
+    if (!native) {
+        NSString *summary = local ? @"在本机摘录，不调用模型压缩。" : @"自动生成摘要，会消耗模型额度。失败时改用本地摘录。";
+        hint = [summary stringByAppendingString:@"续接时摘录可能发给参与账号。"];
+    }
+    NSMutableArray *entries = [NSMutableArray arrayWithObjects:
+        @{@"title":@"原生压缩", @"symbol":@"arrow.down.right.and.arrow.up.left",
+          @"action":native ? @"gateway-compression:smart" : @"gateway-compression:native",
+          @"checked":@(native), @"disabled":@(busy || local), @"help":hint},
+        @{@"title":@"仅本地摘录", @"symbol":@"doc.text",
+          @"action":local ? @"gateway-compression:smart" : @"gateway-compression:local",
+          @"checked":@(local), @"disabled":@(busy || native), @"help":hint}, nil];
+    if (!native && !local) {
+        NSString *model = panel[@"compression_model"];
+        [entries addObject:@{@"title":@"压缩模型", @"symbol":@"cpu", @"action":@"compression-model",
+            @"state":model.length ? model : @"跟随当前模型", @"disabled":@(busy)}];
+    }
+    y = [self addSettingsGroup:@"高级 · 上下文压缩" entries:entries accessory:nil to:document y:y];
+    NSTextField *details = [NSTextField wrappingLabelWithString:hint];
+    details.font = [NSFont systemFontOfSize:11];
+    details.textColor = NSColor.secondaryLabelColor;
+    CGFloat width = NSWidth(document.frame)-24;
+    CGFloat height = ceil([details.cell cellSizeForBounds:NSMakeRect(0,0,width,CGFLOAT_MAX)].height)+2;
+    details.frame = NSMakeRect(12,y-4,width,height);
+    [document addSubview:details];
+    return NSMaxY(details.frame)+10;
 }
 
 - (void)editCompressionModel:(NSButton *)sender {
     NSAlert *dialog = [[[NSAlert alloc] init] autorelease];
     dialog.messageText = @"压缩模型";
-    dialog.informativeText = @"输入模型 ID，仅用于智能压缩。留空则跟随当前模型。";
+    dialog.informativeText = @"输入模型 ID，仅用于自动生成摘要。留空则跟随当前模型。";
     NSTextField *input = [[[NSTextField alloc] initWithFrame:NSMakeRect(0,0,260,24)] autorelease];
     input.stringValue = _model[@"panel"][@"compression_model"] ?: @"";
     input.accessibilityLabel = @"压缩模型 ID";
@@ -1086,50 +1116,7 @@ static void forwardingLine(NSView *parent, NSRect frame, NSColor *color, BOOL ac
     }
     [client setFrameSize:NSMakeSize(width,NSMaxY(note.frame)+9)];
 
-    NSInteger mode = [self compressionIndex];
-    QuotaPanelView *context = panel_view(NSMakeRect(0,NSMaxY(client.frame)+8,width,0));
-    context.fill = gateway.fill;
-    context.cornerRadius = 12;
-    [document addSubview:context];
-    label(context,@"上下文管理",NSMakeRect(12,9,90,20),[NSFont boldSystemFontOfSize:14],NSColor.labelColor);
-    if (mode == 0) {
-        NSString *model = panel[@"compression_model"];
-        NSString *name = model.length ? model : @"跟随当前模型";
-        NSButton *edit = button(context,name,NSMakeRect(106,6,width-118,25),self,@selector(editCompressionModel:));
-        edit.identifier = @"compression-model";
-        edit.accessibilityLabel = [@"压缩模型，" stringByAppendingString:name];
-        edit.toolTip = [@"编辑压缩模型 · " stringByAppendingString:name];
-        edit.bordered = NO;
-        edit.enabled = !busy;
-        edit.alignment = NSTextAlignmentRight;
-        edit.cell.lineBreakMode = NSLineBreakByTruncatingMiddle;
-        edit.font = [NSFont systemFontOfSize:12];
-        edit.contentTintColor = NSColor.controlAccentColor;
-        edit.image = [NSImage imageWithSystemSymbolName:@"chevron.right" accessibilityDescription:nil];
-        edit.imagePosition = NSImageTrailing;
-    }
-    NSSegmentedControl *modes = [NSSegmentedControl segmentedControlWithLabels:@[@"智能压缩",@"原生压缩",@"本地压缩"]
-        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(changeCompression:)];
-    modes.frame = NSMakeRect(10,34,width-20,29);
-    modes.segmentDistribution = NSSegmentDistributionFillEqually;
-    modes.selectedSegment = mode;
-    modes.enabled = !busy;
-    modes.accessibilityLabel = @"上下文压缩方式";
-    modes.identifier = @"gateway-compression";
-    [context addSubview:modes];
-    NSString *shared = @"恢复旧会话时可将本机摘录发给参与账号。会话关闭后自动转换，转换前需通过 Tide 续接。";
-    NSString *explanation = @[[@"调用一次模型，失败时改用本地摘录。" stringByAppendingString:shared],
-                              @"由 Codex 原生压缩。加密摘要可能只能由原账号续接。",
-                              [@"仅在本机摘录，不调用模型压缩。" stringByAppendingString:shared]][mode];
-    modes.accessibilityHelp = explanation;
-    NSTextField *details = [NSTextField wrappingLabelWithString:explanation];
-    details.font = [NSFont systemFontOfSize:11];
-    details.textColor = NSColor.secondaryLabelColor;
-    CGFloat height = ceil([details.cell cellSizeForBounds:NSMakeRect(0,0,width-24,CGFLOAT_MAX)].height)+2;
-    details.frame = NSMakeRect(12,69,width-24,height);
-    [context addSubview:details];
-    [context setFrameSize:NSMakeSize(width,NSMaxY(details.frame)+9)];
-    CGFloat statsTop = NSMaxY(context.frame)+13;
+    CGFloat statsTop = NSMaxY(client.frame)+13;
     NSDictionary *stats = panel[@"stats"];
     NSDictionary *tokens = stats[@"tokens"];
     NSInteger samples = [tokens[@"samples"] integerValue];

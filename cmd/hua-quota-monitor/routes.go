@@ -26,11 +26,14 @@ type routeEntry struct {
 	elapsed      time.Duration
 	interrupted  bool
 	localHistory bool
-	ID           uint64   `json:"id"`
-	Time         string   `json:"time"`
-	Model        string   `json:"model"`
-	Accounts     []string `json:"accounts,omitempty"`
-	Status       string   `json:"status"`
+
+	compactStatus int // 模型摘要的结果，独立于本地摘录返回的 HTTP 状态。
+
+	ID       uint64   `json:"id"`
+	Time     string   `json:"time"`
+	Model    string   `json:"model"`
+	Accounts []string `json:"accounts,omitempty"`
+	Status   string   `json:"status"`
 }
 
 func routeMenu(rows []routeEntry) menuEntry {

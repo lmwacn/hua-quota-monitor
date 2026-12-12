@@ -1,0 +1,10 @@
+Magpie, Copyright (c) 2026 yetone, MIT
+https://github.com/yetone/magpie/tree/ba7358c3853514afc6f649ca913066d39b6d7696
+internal/codexsummary is included verbatim. Tide adapts the compaction
+failure guard from internal/gateway/codex_compact_guard.go and the
+AstrLink Guard implementation from internal/pii/guard.
+
+Codex, OpenAI, Apache License 2.0
+https://github.com/openai/codex
+The summary prefix in codexsummary.go originates from
+prompts/templates/compact/summary_prefix.md.
