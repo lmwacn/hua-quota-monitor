@@ -285,7 +285,7 @@ func (c *menuController) gatewayAction(op string, p profile, argument string) er
 		next.Enabled = c.gateway.server == nil
 		if next.Enabled {
 			if len(next.Accounts) == 0 {
-				return errors.New("请先勾选参与分配的账号")
+				return errors.New("请先在「额度」页点击账号旁的分支图标，加入本地路由")
 			}
 			if err := c.listenGateway(); err != nil {
 				return err

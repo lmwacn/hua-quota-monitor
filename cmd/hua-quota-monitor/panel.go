@@ -44,17 +44,18 @@ type panelAccount struct {
 }
 
 type panelModel struct {
-	Weighted      bool           `json:"weighted"`
-	Routes        []routeEntry   `json:"routes,omitempty"`
-	SwitchMessage string         `json:"switch_message"`
-	AccountBusy   bool           `json:"account_busy,omitempty"`
-	Active        string         `json:"active,omitempty"`
-	Updating      bool           `json:"updating,omitempty"`
-	Updated       string         `json:"updated,omitempty"`
-	HasError      bool           `json:"has_error,omitempty"`
-	Accounts      []panelAccount `json:"accounts"`
-	Additions     []menuEntry    `json:"additions"`
-	Settings      []menuEntry    `json:"settings"`
+	GatewayRunning bool           `json:"gateway_running"`
+	Weighted       bool           `json:"weighted"`
+	Routes         []routeEntry   `json:"routes,omitempty"`
+	SwitchMessage  string         `json:"switch_message"`
+	AccountBusy    bool           `json:"account_busy,omitempty"`
+	Active         string         `json:"active,omitempty"`
+	Updating       bool           `json:"updating,omitempty"`
+	Updated        string         `json:"updated,omitempty"`
+	HasError       bool           `json:"has_error,omitempty"`
+	Accounts       []panelAccount `json:"accounts"`
+	Additions      []menuEntry    `json:"additions"`
+	Settings       []menuEntry    `json:"settings"`
 }
 
 func panelWindowFor(window quotaWindow, now time.Time) panelWindow {
@@ -167,8 +168,9 @@ func nextResetCardExpiry(reset object, now time.Time) time.Time {
 
 func (c *menuController) panelModelLocked(selected string, additions, settings []menuEntry) panelModel {
 	panel := panelModel{
-		Weighted: c.gateway.settings.Weighted,
-		Routes:   c.gateway.routes, SwitchMessage: c.switchMessage(),
+		Weighted:       c.gateway.settings.Weighted,
+		GatewayRunning: c.gateway.server != nil,
+		Routes:         c.gateway.routes, SwitchMessage: c.switchMessage(),
 		AccountBusy: c.mutating || c.loginCancel != nil, Updating: c.refreshing || c.mutating, HasError: c.refreshError != nil,
 		Additions: additions, Settings: settings, Accounts: make([]panelAccount, 0, len(c.profiles)),
 	}

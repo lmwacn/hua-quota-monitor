@@ -160,6 +160,41 @@ static NSColor *window_color(NSDictionary *window) {
     return NSColor.systemGreenColor;
 }
 
+static NSImage *account_symbol(NSString *kind, BOOL selected) {
+    NSImage *image = [NSImage imageWithSize:NSMakeSize(16,16) flipped:NO drawingHandler:^BOOL(NSRect bounds) {
+        [NSColor.blackColor set];
+        if ([kind isEqual:@"grip"]) {
+            for (int x=6; x<=10; x+=4)
+                for (int y=4; y<=12; y+=4)
+                    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-1,y-1,2,2)] fill];
+        } else if ([kind isEqual:@"pin"]) {
+            NSAffineTransform *transform = [NSAffineTransform transform];
+            [transform translateXBy:8 yBy:8];
+            [transform rotateByDegrees:-36];
+            [transform concat];
+            NSImage *pin = [NSImage imageWithSystemSymbolName:selected ? @"pin.fill" : @"pin" accessibilityDescription:nil];
+            [pin drawInRect:NSMakeRect(-6,-8,12,16)];
+        } else {
+            NSBezierPath *path = [NSBezierPath bezierPath];
+            path.lineWidth = 1.4;
+            [path moveToPoint:NSMakePoint(4,5)];
+            [path lineToPoint:NSMakePoint(4,11)];
+            [path moveToPoint:NSMakePoint(4,5)];
+            [path curveToPoint:NSMakePoint(12,11) controlPoint1:NSMakePoint(4,9) controlPoint2:NSMakePoint(12,6)];
+            [path stroke];
+            for (NSValue *point in @[[NSValue valueWithPoint:NSMakePoint(4,3)], [NSValue valueWithPoint:NSMakePoint(4,13)], [NSValue valueWithPoint:NSMakePoint(12,13)]]) {
+                NSBezierPath *dot = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(point.pointValue.x-1.8,point.pointValue.y-1.8,3.6,3.6)];
+                dot.lineWidth = 1.3;
+                [dot stroke];
+                if (selected) [dot fill];
+            }
+        }
+        return YES;
+    }];
+    image.template = YES;
+    return image;
+}
+
 static NSString *const AccountDragType = @"app.tide.account-order";
 
 @interface TideGrip : NSImageView <NSDraggingSource>
@@ -317,7 +352,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         return old[key] != next[key] && ![old[key] isEqual:next[key]];
     };
     BOOL routesChanged = changed(@"routes") || changed(@"accounts") || changed(@"weighted");
-    BOOL quotaChanged = changed(@"accounts") || changed(@"updated") || changed(@"account_busy") || changed(@"has_error") || changed(@"additions") || changed(@"switch_message");
+    BOOL quotaChanged = changed(@"weighted") || changed(@"gateway_running") || changed(@"accounts") || changed(@"updated") || changed(@"account_busy") || changed(@"has_error") || changed(@"additions") || changed(@"switch_message");
     BOOL settingsChanged = changed(@"settings");
     BOOL updatingChanged = changed(@"updating");
     if (_model != model) {
@@ -539,26 +574,36 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         label(document, title, NSMakeRect(7,y,width-14,16), [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold], NSColor.secondaryLabelColor);
         y += 18;
     }
-    CGFloat rowHeight = 30;
+    CGFloat rowHeight = 36;
     QuotaPanelView *card = panel_view(NSMakeRect(0,y,width,count*rowHeight+4));
     card.fill = [NSColor colorWithWhite:0.965 alpha:1];
     card.cornerRadius = 9;
     [document addSubview:card];
     for (NSUInteger i=0; i<count; i++) {
-        CGFloat row = 2 + i*rowHeight;
+        CGFloat row = 5 + i*rowHeight;
         if (i) {
-            NSBox *line = [[[NSBox alloc] initWithFrame:NSMakeRect(12,row,width-24,1)] autorelease];
+            NSBox *line = [[[NSBox alloc] initWithFrame:NSMakeRect(38,row-3,width-50,1)] autorelease];
             line.boxType = NSBoxSeparator;
             [card addSubview:line];
         }
-        if (i == entries.count) {
-            label(card,@"本地识别模型",NSMakeRect(12,row+6,width-188,18),[NSFont systemFontOfSize:13],NSColor.labelColor);
+        NSDictionary *entry = i < entries.count ? entries[i] : nil;
+        NSString *op = entry[@"action"], *name = entry[@"title"];
+        NSDictionary *symbols = @{@"gateway-toggle":@"network", @"gateway-mask":@"lock.shield",
+            @"model":@"cpu", @"gateway-desktop":@"desktopcomputer", @"gateway-profile":@"terminal",
+            @"balance":@"menubar.rectangle", @"sync":@"arrow.triangle.2.circlepath"};
+        NSString *symbol = symbols[op ?: @"model"];
+        if (symbol && (op || !entry)) {
+            NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil]];
+            icon.frame = NSMakeRect(10,row+5,20,20);
+            icon.contentTintColor = NSColor.secondaryLabelColor;
+            [card addSubview:icon];
+        }
+        if (!entry) {
+            label(card,@"本地识别模型",NSMakeRect(38,row+6,width-218,18),[NSFont systemFontOfSize:13],NSColor.labelColor);
             [accessory setFrameOrigin:NSMakePoint(width-172,row+2)];
             [card addSubview:accessory];
             continue;
         }
-        NSDictionary *entry = entries[i];
-        NSString *op = entry[@"action"], *name = entry[@"title"];
         if ([op isEqual:@"gateway-toggle"] || [op isEqual:@"gateway-mask"] || [op isEqual:@"balance"]) {
             NSSwitch *control = [[[NSSwitch alloc] initWithFrame:NSMakeRect(width-46,row+4,36,22)] autorelease];
             control.controlSize = NSControlSizeSmall;
@@ -567,21 +612,21 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             control.accessibilityLabel = name;
             control.target = self;
             control.action = @selector(settingAction:);
-            label(card,name,NSMakeRect(12,row+6,width-66,18),[NSFont systemFontOfSize:13],NSColor.labelColor);
+            if ([op isEqual:@"gateway-toggle"]) {
+                label(card,@"本地网关",NSMakeRect(38,row+6,78,18),[NSFont boldSystemFontOfSize:13],NSColor.labelColor);
+                NSString *state = [[name componentsSeparatedByString:@" · "] lastObject];
+                NSColor *color = [state isEqual:@"异常"] ? NSColor.systemRedColor : (control.state ? [NSColor colorWithRed:0.04 green:0.48 blue:0.27 alpha:1] : NSColor.secondaryLabelColor);
+                label(card,state,NSMakeRect(width-136,row+7,75,17),[NSFont systemFontOfSize:11 weight:NSFontWeightMedium],color).alignment = NSTextAlignmentRight;
+            } else {
+                label(card,name,NSMakeRect(38,row+6,width-96,18),[NSFont systemFontOfSize:13],NSColor.labelColor);
+            }
             [card addSubview:control];
         } else if (op) {
-            BOOL account = [op hasPrefix:@"gateway-account:"];
-            NSButton *control = account ? [NSButton checkboxWithTitle:name target:self action:@selector(settingAction:)] :
-                [NSButton buttonWithTitle:name target:self action:@selector(settingAction:)];
-            if (account) {
-                control.imagePosition = NSImageRight;
-                control.state = [entry[@"checked"] boolValue];
-            } else {
-                control.bordered = NO;
-                control.image = [NSImage imageWithSystemSymbolName:@"chevron.right" accessibilityDescription:nil];
-                control.imagePosition = NSImageRight;
-            }
-            control.frame = NSMakeRect(10,row,width-20,rowHeight);
+            NSButton *control = [NSButton buttonWithTitle:name target:self action:@selector(settingAction:)];
+            control.bordered = NO;
+            control.image = [NSImage imageWithSystemSymbolName:@"chevron.right" accessibilityDescription:nil];
+            control.imagePosition = NSImageRight;
+            control.frame = NSMakeRect(36,row-3,width-48,rowHeight);
             control.alignment = NSTextAlignmentLeft;
             control.lineBreakMode = NSLineBreakByTruncatingTail;
             control.identifier = op;
@@ -598,14 +643,13 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     CGFloat width = PanelWidth-2*PanelInset;
     QuotaPanelView *document = panel_view(NSMakeRect(0,0,width,0));
     NSMutableArray *gateway = [NSMutableArray array], *privacy = [NSMutableArray array], *clients = [NSMutableArray array], *other = [NSMutableArray array];
-    NSArray *accounts = nil;
     NSString *status = @"本地网关";
     for (NSDictionary *entry in _model[@"panel"][@"settings"]) {
         if (entry[@"children"]) {
             status = entry[@"title"];
             for (NSDictionary *child in entry[@"children"]) {
                 NSString *op = child[@"action"];
-                if (child[@"children"]) accounts = child[@"children"];
+                if (child[@"children"]) continue;
                 else if ([op isEqual:@"gateway-mask"] || [op hasPrefix:@"privacy-"]) [privacy addObject:child];
                 else if ([op isEqual:@"gateway-desktop"] || [op isEqual:@"gateway-profile"]) [clients addObject:child];
                 else if ([op isEqual:@"gateway-toggle"]) {
@@ -617,7 +661,6 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         } else if (entry[@"action"] && ![@[@"quit",@"dashboard"] containsObject:entry[@"action"]]) [other addObject:entry];
     }
     CGFloat y = [self addSettingsGroup:nil entries:gateway accessory:nil to:document y:0];
-    y = [self addSettingsGroup:@"参与分配的账号" entries:accounts accessory:nil to:document y:y];
     NSMutableArray *rules = [NSMutableArray array];
     NSPopUpButton *models = [[[NSPopUpButton alloc] initWithFrame:NSMakeRect(width-172,0,162,26) pullsDown:NO] autorelease];
     [models addItemWithTitle:@"不使用模型"];
@@ -642,6 +685,21 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     quotaMenuAction((char *)[sender.selectedItem.representedObject UTF8String]);
 }
 
+- (void)addWeightFor:(NSDictionary *)account to:(NSView *)parent right:(CGFloat)right y:(CGFloat)y {
+    NSInteger weight = [account[@"weight"] integerValue];
+    NSTextField *value = label(parent,[account[@"weight"] stringValue],NSMakeRect(right-62,y+4,32,18),
+        [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium],NSColor.labelColor);
+    value.alignment = NSTextAlignmentCenter;
+    value.accessibilityLabel = [account[@"label"] stringByAppendingString:@"的路由权重"];
+    for (NSString *op in @[@"weight-down:",@"weight-up:"]) {
+        BOOL up = [op isEqual:@"weight-up:"];
+        NSButton *step = button(parent,up ? @"+" : @"−",NSMakeRect(right-(up ? 28 : 92),y,28,24),self,@selector(settingAction:));
+        step.identifier = [op stringByAppendingString:account[@"name"]];
+        step.accessibilityLabel = [NSString stringWithFormat:@"%@%@权重",account[@"label"],up ? @"增加" : @"降低"];
+        step.enabled = up ? weight < 10 : weight > 1;
+    }
+}
+
 - (NSView *)makeRoutes {
     CGFloat width = PanelWidth-2*PanelInset;
     QuotaPanelView *document = panel_view(NSMakeRect(0,0,width,0));
@@ -659,16 +717,8 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     if (weighted) {
         for (NSDictionary *account in self.accounts) {
             if (![account[@"route_enabled"] boolValue]) continue;
-            NSInteger weight = [account[@"weight"] integerValue];
             label(document,account[@"label"],NSMakeRect(7,y+4,width-115,19),[NSFont systemFontOfSize:13],NSColor.labelColor);
-            label(document,[account[@"weight"] stringValue],NSMakeRect(width-70,y+4,32,18),[NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightMedium],NSColor.labelColor).alignment = NSTextAlignmentCenter;
-            for (NSString *op in @[@"weight-down:",@"weight-up:"]) {
-                BOOL up = [op isEqual:@"weight-up:"];
-                NSButton *step = button(document,up ? @"+" : @"−",NSMakeRect(width-(up ? 35 : 99),y,28,24),self,@selector(settingAction:));
-                step.identifier = [op stringByAppendingString:account[@"name"]];
-                step.accessibilityLabel = [NSString stringWithFormat:@"%@%@权重",account[@"label"],up ? @"增加" : @"降低"];
-                step.enabled = up ? weight < 10 : weight > 1;
-            }
+            [self addWeightFor:account to:document right:width-7 y:y];
             y += 30;
         }
         if (y == 34) {
@@ -871,6 +921,12 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         hint.accessibilityHelp = hint.toolTip;
         y += 26;
     }
+    NSDictionary *panel = _model[@"panel"];
+    if ([panel[@"gateway_running"] boolValue] && [panel[@"weighted"] boolValue] && [account[@"route_enabled"] boolValue]) {
+        label(row,@"路由权重",NSMakeRect(13,y+4,90,17),[NSFont systemFontOfSize:11 weight:NSFontWeightMedium],NSColor.secondaryLabelColor);
+        [self addWeightFor:account to:row right:width-13 y:y];
+        y += 31;
+    }
     [row setFrameSize:NSMakeSize(width, y)];
 }
 
@@ -905,7 +961,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         row.cornerRadius = 11;
         if (!pinned) {
             TideGrip *grip = [[[TideGrip alloc] initWithFrame:NSMakeRect(4,6,20,24)] autorelease];
-            grip.image = [NSImage imageWithSystemSymbolName:@"line.3.horizontal" accessibilityDescription:@"拖动排序"];
+            grip.image = account_symbol(@"grip",NO);
             grip.contentTintColor = NSColor.tertiaryLabelColor;
             grip.toolTip = @"拖动调整显示顺序";
             [row addSubview:grip];
@@ -943,15 +999,12 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         if (canRoute) {
             BOOL included = [account[@"route_enabled"] boolValue];
             NSString *title = [NSString stringWithFormat:@"%@%@本地路由", name, included ? @"：移出" : @"：加入"];
-            NSImage *icon = [NSImage imageWithSystemSymbolName:@"arrow.triangle.branch" accessibilityDescription:nil];
+            NSImage *icon = account_symbol(@"branch",included);
             NSButton *route = [NSButton buttonWithImage:icon target:self action:@selector(settingAction:)];
             [route setButtonType:NSButtonTypePushOnPushOff];
             route.state = included;
             route.bordered = NO;
             route.frame = NSMakeRect(nextX+21,top-1,23,22);
-            route.wantsLayer = YES;
-            route.layer.cornerRadius = 5;
-            route.layer.backgroundColor = [(included ? NSColor.controlAccentColor : NSColor.secondaryLabelColor) colorWithAlphaComponent:0.1].CGColor;
             route.contentTintColor = included ? NSColor.controlAccentColor : NSColor.secondaryLabelColor;
             route.identifier = [@"gateway-account:" stringByAppendingString:row.identifier];
             route.accessibilityLabel = [NSString stringWithFormat:@"%@的本地路由",name];
@@ -982,7 +1035,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             if (reauthorize) title = resumeAuth ? @"继续授权" : @"重新授权";
             NSButton *control;
             if (pin) {
-                NSImage *icon = [NSImage imageWithSystemSymbolName:@"pin" accessibilityDescription:title];
+                NSImage *icon = account_symbol(@"pin",NO);
                 control = [NSButton buttonWithImage:icon target:self action:@selector(performAccountAction:)];
                 control.frame = NSMakeRect(nextX, top, 19, 20);
                 control.bordered = NO;
@@ -1016,9 +1069,9 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             if (status.cell.cellSize.width <= NSWidth(status.frame)) status.toolTip = nil;
         }
         if (pinned) {
-            NSImage *icon = [NSImage imageWithSystemSymbolName:@"pin.fill" accessibilityDescription:@"已置顶"];
+            NSImage *icon = account_symbol(@"pin",YES);
             NSImageView *pin = [NSImageView imageViewWithImage:icon];
-            pin.frame = NSMakeRect(nextX + 2, top + 3, 15, 15);
+            pin.frame = NSMakeRect(nextX + 1, top + 2, 16, 16);
             pin.contentTintColor = NSColor.controlAccentColor;
             [row addSubview:pin];
             row.accessibilityLabel = [row.accessibilityLabel stringByAppendingString:@"，已置顶"];
