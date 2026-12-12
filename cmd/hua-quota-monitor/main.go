@@ -50,6 +50,7 @@ type menuController struct {
 	store    accountStore
 	quota    quotaClient
 	services menuServices
+	gateway  gatewayService
 
 	mu           sync.Mutex
 	profiles     []profile
@@ -143,6 +144,7 @@ func run() error {
 	if bootstrapErr != nil {
 		displayMessage("无法添加当前账号", bootstrapErr.Error())
 	}
+	controller.loadGateway()
 	go controller.poll(max(60*time.Second, *interval))
 	icon := C.CBytes(assets.MenubarIcon)
 	defer C.free(icon)
@@ -461,7 +463,7 @@ func (c *menuController) renderLocked() {
 	accounts = append(accounts, management...)
 	model.Items = append(model.Items, divider(), menuEntry{Title: "账号监控", Children: accounts},
 		action("刷新所有账号", "refresh"))
-	settings := []menuEntry{balance, action("打开额度趋势面板", "dashboard"), action("同步本地项目…", "sync"), divider(), action("退出", "quit")}
+	settings := []menuEntry{balance, c.gatewayMenu(), action("打开额度趋势面板", "dashboard"), action("同步本地项目…", "sync"), divider(), action("退出", "quit")}
 	model.Items = append(model.Items, settings...)
 	model.Panel = c.panelModelLocked(main, management, settings)
 	encoded, err := json.Marshal(model)
@@ -710,6 +712,10 @@ func quotaMenuAction(value *C.char) {
 				<-done
 				C.quit_menu()
 			}()
+		}
+	case "gateway-toggle", "gateway-words", "gateway-account", "gateway-profile", "gateway-desktop":
+		if err := c.gatewayAction(operation, item); err != nil {
+			displayMessage("本地网关", err.Error())
 		}
 	case "dashboard", "sync":
 		go func() {

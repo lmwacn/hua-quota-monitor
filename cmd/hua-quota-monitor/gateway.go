@@ -1,0 +1,282 @@
+//go:build darwin && cgo
+
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unicode/utf8"
+)
+
+const gatewayAddress = "127.0.0.1:47831"
+const gatewayBodyLimit = 16 << 20
+
+type routeAccount struct {
+	profile
+	remaining float64
+}
+
+type gatewayRoute struct {
+	account string
+	seen    time.Time
+}
+
+type modelGateway struct {
+	key, host, upstream, wordFile string
+	accounts                      func() []routeAccount
+	client                        *http.Client
+	slots                         chan struct{}
+
+	mu       sync.Mutex
+	sessions map[string]gatewayRoute
+	cooldown map[string]time.Time
+	load     map[string]int
+	turns    [64]sync.Mutex
+}
+
+func gatewayError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"message": message}})
+}
+
+func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Host != g.host || r.Header.Get("Origin") != "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+g.key)) != 1 {
+		gatewayError(w, 403, "Tide 网关鉴权失败")
+		return
+	}
+	if r.URL.Path != "/v1/responses" || r.URL.RawQuery != "" || r.Method != http.MethodPost {
+		gatewayError(w, 404, "仅支持 POST /v1/responses")
+		return
+	}
+	if enc := r.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
+		gatewayError(w, 415, "请发送未压缩的 JSON 请求")
+		return
+	}
+	select {
+	case g.slots <- struct{}{}:
+		defer func() { <-g.slots }()
+	default:
+		gatewayError(w, 503, "网关繁忙，请稍后重试")
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, gatewayBodyLimit))
+	if err != nil {
+		gatewayError(w, 413, "请求读取失败或超过 16 MiB")
+		return
+	}
+	words, err := readGatewayWords(g.wordFile)
+	if err != nil {
+		gatewayError(w, 503, "请检查本机脱敏词表，请求尚未发送")
+		return
+	}
+	body, session, bound, err := prepareModelRequest(raw, words, r.Header.Get("Session_id"))
+	if err != nil {
+		gatewayError(w, 400, err.Error())
+		return
+	}
+	if session != "" {
+		bucket := &g.turns[sha256.Sum256([]byte(session))[0]%64]
+		bucket.Lock()
+		defer bucket.Unlock()
+	}
+	g.forward(w, r, body, session, bound)
+}
+
+func (g *modelGateway) reserve(session string, bound bool, tried map[string]bool) (routeAccount, bool) {
+	accounts := g.accounts()
+	now := time.Now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for key, entry := range g.sessions {
+		if now.Sub(entry.seen) > 24*time.Hour {
+			delete(g.sessions, key)
+		}
+	}
+	old := g.sessions[session]
+	sort.SliceStable(accounts, func(i, j int) bool {
+		a, b := accounts[i], accounts[j]
+		if (a.ID == old.account) != (b.ID == old.account) {
+			return a.ID == old.account
+		}
+		if g.load[a.ID] != g.load[b.ID] {
+			return g.load[a.ID] < g.load[b.ID]
+		}
+		return a.remaining > b.remaining
+	})
+	for _, a := range accounts {
+		if tried[a.ID] || g.cooldown[a.ID].After(now) || (bound && old.account != a.ID) {
+			continue
+		}
+		g.load[a.ID]++
+		return a, true
+	}
+	return routeAccount{}, false
+}
+
+func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []byte, session string, bound bool) {
+	tried := map[string]bool{}
+	for r.Context().Err() == nil {
+		a, ok := g.reserve(session, bound, tried)
+		if !ok {
+			if bound {
+				gatewayError(w, 409, "原会话额度账号不可用，请新建会话")
+			} else {
+				gatewayError(w, 503, "暂无可用额度账号，请检查网关账号和额度")
+			}
+			return
+		}
+		tried[a.ID] = true
+		retry := g.attempt(w, r, body, session, a)
+		g.mu.Lock()
+		g.load[a.ID]--
+		g.mu.Unlock()
+		if !retry {
+			return
+		}
+	}
+}
+
+func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []byte, session string, a routeAccount) bool {
+	raw, err := readRegular(a.Path)
+	if err != nil {
+		return true
+	}
+	auth, err := decodeCredentials(raw)
+	if err != nil || auth.ID != a.ID {
+		return true
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, g.upstream, bytes.NewReader(body))
+	if err != nil {
+		gatewayError(w, 500, "网关上游地址无效")
+		return false
+	}
+	req.Header.Set("Authorization", "Bearer "+auth.Token)
+	req.Header.Set("ChatGPT-Account-Id", auth.ID)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	if session != "" {
+		req.Header.Set("Session_id", session)
+	}
+	response, err := g.client.Do(req)
+	if err != nil {
+		gatewayError(w, 502, "模型连接失败，请稍后重试")
+		return false
+	}
+	defer response.Body.Close()
+	if response.StatusCode == 401 {
+		g.backoff(a.ID, time.Minute)
+		return true
+	}
+	if response.StatusCode == 429 {
+		// 仅额度耗尽允许换账号；一般频率限制按上游指示返回。
+		data, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+		if err != nil {
+			gatewayError(w, 502, "无法读取上游限额响应")
+			return false
+		}
+		var limit struct {
+			Error struct {
+				Type, Code string
+				ResetsAt   int64 `json:"resets_at"`
+			}
+		}
+		if json.Unmarshal(data, &limit) == nil && (limit.Error.Type == "usage_limit_reached" || limit.Error.Code == "insufficient_quota") {
+			delay := time.Until(time.Unix(limit.Error.ResetsAt, 0))
+			if delay <= 0 {
+				delay = time.Minute
+			}
+			g.backoff(a.ID, delay)
+			return true
+		}
+		w.Header().Set("Retry-After", response.Header.Get("Retry-After"))
+		gatewayError(w, 429, "上游暂时限流，请稍后重试")
+		return false
+	}
+	if response.StatusCode >= 300 && response.StatusCode < 400 {
+		gatewayError(w, 502, "模型接口返回了重定向")
+		return false
+	}
+	if response.StatusCode >= 200 && response.StatusCode < 300 && session != "" {
+		g.mu.Lock()
+		if len(g.sessions) >= 4096 {
+			var oldest string
+			for k, v := range g.sessions {
+				if oldest == "" || v.seen.Before(g.sessions[oldest].seen) {
+					oldest = k
+				}
+			}
+			delete(g.sessions, oldest)
+		}
+		g.sessions[session] = gatewayRoute{a.ID, time.Now()}
+		g.mu.Unlock()
+	}
+	w.Header().Set("Content-Type", response.Header.Get("Content-Type"))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(response.StatusCode)
+	stream := http.NewResponseController(w)
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := response.Body.Read(buf)
+		if n > 0 {
+			if _, e := w.Write(buf[:n]); e != nil {
+				break
+			}
+			if e := stream.Flush(); e != nil {
+				break
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	return false
+}
+
+func (g *modelGateway) backoff(id string, delay time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.cooldown[id] = time.Now().Add(delay)
+}
+
+func readGatewayWords(path string) (*strings.Replacer, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("词表须为普通文本文件")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, (64<<10)+1))
+	if err != nil || len(raw) > 64<<10 || !utf8.Valid(raw) || bytes.IndexByte(raw, 0) >= 0 {
+		return nil, errors.New("词表须为不超过 64 KiB 的 UTF-8 文本")
+	}
+	var words []string
+	for _, line := range strings.FieldsFunc(strings.TrimPrefix(string(raw), "\ufeff"), func(r rune) bool { return r == '\r' || r == '\n' }) {
+		if word := strings.TrimSpace(line); word != "" {
+			words = append(words, word)
+		}
+	}
+	sort.SliceStable(words, func(i, j int) bool { return len(words[i]) > len(words[j]) })
+	var pairs []string
+	for _, word := range words {
+		pairs = append(pairs, word, "[REDACTED]")
+	}
+	if len(pairs) == 0 {
+		return nil, nil
+	}
+	return strings.NewReplacer(pairs...), nil
+}

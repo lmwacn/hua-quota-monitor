@@ -1,0 +1,119 @@
+//go:build darwin && cgo
+
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+)
+
+func prepareModelRequest(raw []byte, words *strings.Replacer, session string) ([]byte, string, bool, error) {
+	var doc map[string]any
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	if !utf8.Valid(raw) || !json.Valid(raw) || d.Decode(&doc) != nil || doc == nil {
+		return nil, "", false, errors.New("请求必须是有效的 JSON 对象")
+	}
+	if session == "" {
+		session, _ = doc["prompt_cache_key"].(string)
+	}
+	if session != "" {
+		// 自定义会话标识可能含业务信息，上游只需要稳定的标识。
+		sum := sha256.Sum256([]byte(session))
+		session = fmt.Sprintf("%x-%x-%x-%x-%x", sum[:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
+	}
+	if _, ok := doc["prompt_cache_key"]; ok {
+		doc["prompt_cache_key"] = session
+	}
+	doc["store"] = false
+	bound := false
+	if _, err := scrubValue(doc, "", words, &bound, 0); err != nil {
+		return nil, "", false, err
+	}
+	body, err := json.Marshal(doc)
+	return body, session, bound, err
+}
+
+func scrubValue(v any, key string, words *strings.Replacer, bound *bool, depth int) (any, error) {
+	if depth > 128 {
+		return nil, errors.New("请求结构过深")
+	}
+	switch val := v.(type) {
+	case map[string]any:
+		kind, _ := val["type"].(string)
+		if kind == "item_reference" {
+			*bound = true
+		}
+		if words != nil && (kind == "input_image" || kind == "input_file" || kind == "input_audio") {
+			return nil, errors.New("脱敏已开启，附件内容无法检查，请改发文本")
+		}
+		for k, item := range val {
+			if words != nil && words.Replace(k) != k {
+				return nil, errors.New("字段名命中脱敏词，请在本机改名后重试")
+			}
+			next, err := scrubValue(item, k, words, bound, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			val[k] = next
+		}
+	case []any:
+		for i, item := range val {
+			next, err := scrubValue(item, key, words, bound, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			val[i] = next
+		}
+	case string:
+		switch key {
+		case "previous_response_id", "encrypted_content", "file_id", "conversation", "container_id":
+			if val != "" {
+				*bound = true
+			}
+		}
+		if words == nil {
+			return val, nil
+		}
+		if key == "arguments" || key == "output" || key == "text" {
+			trim := strings.TrimSpace(val)
+			if strings.HasPrefix(trim, "{") || strings.HasPrefix(trim, "[") {
+				var nested any
+				d := json.NewDecoder(strings.NewReader(trim))
+				d.UseNumber()
+				if json.Valid([]byte(trim)) && d.Decode(&nested) == nil {
+					before, err := json.Marshal(nested)
+					if err != nil {
+						return nil, err
+					}
+					result, err := scrubValue(nested, "", words, bound, depth+1)
+					if err != nil {
+						return nil, err
+					}
+					// 仅重编码命中的内嵌 JSON，保存其余文本格式。
+					after, err := json.Marshal(result)
+					if err != nil {
+						return nil, err
+					}
+					if !bytes.Equal(before, after) {
+						return string(after), nil
+					}
+				}
+			}
+		}
+		next := words.Replace(val)
+		if next != val {
+			switch key {
+			case "model", "type", "name", "id", "call_id", "role", "previous_response_id", "encrypted_content", "file_id":
+				return nil, errors.New("协议标识命中脱敏词，请调整词表或输入")
+			}
+		}
+		return next, nil
+	}
+	return v, nil
+}

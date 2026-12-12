@@ -1,0 +1,289 @@
+//go:build darwin && cgo
+
+package main
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+type gatewaySettings struct {
+	Enabled  bool     `json:"enabled"`
+	Accounts []string `json:"accounts"`
+}
+
+type gatewayService struct {
+	settings gatewaySettings
+	server   *http.Server
+	problem  error
+}
+
+func (c *menuController) gatewayFile(name string) string {
+	return filepath.Join(c.store.root, name)
+}
+
+func createGatewayFile(path string, content []byte) error {
+	// 通过同目录硬链接一次发布完整文件，避免覆盖用户文件或并发读取半份密钥。
+	f, err := os.CreateTemp(filepath.Dir(path), ".tide-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(content)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Link(f.Name(), path)
+}
+
+func (c *menuController) ensureGatewayFiles() (string, error) {
+	path := c.gatewayFile("gateway.key")
+	key, err := readRegular(path)
+	if errors.Is(err, os.ErrNotExist) && !c.gateway.settings.Enabled {
+		buf := make([]byte, 32)
+		if _, err := rand.Read(buf); err != nil {
+			return "", err
+		}
+		// 首次安装先建立词表，已有配置缺失词表时拒绝转发。
+		if err := createGatewayFile(c.gatewayFile("gateway-words.txt"), nil); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		if err := createGatewayFile(path, []byte(hex.EncodeToString(buf)+"\n")); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		key, err = readRegular(path)
+	}
+	if err != nil {
+		return "", err
+	}
+	token := strings.TrimSpace(string(key))
+	if data, e := hex.DecodeString(token); e != nil || len(data) != 32 {
+		return "", errors.New("网关密钥文件无效")
+	}
+	return token, nil
+}
+
+func (c *menuController) loadGateway() {
+	raw, err := readRegular(c.gatewayFile("gateway.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &c.gateway.settings)
+	}
+	if err == nil && c.gateway.settings.Enabled {
+		err = c.listenGateway()
+	}
+	c.gateway.problem = err
+}
+
+func (c *menuController) listenGateway() error {
+	key, err := c.ensureGatewayFiles()
+	if err != nil {
+		return err
+	}
+	if _, err := readGatewayWords(c.gatewayFile("gateway-words.txt")); err != nil {
+		return err
+	}
+	l, err := net.Listen("tcp4", gatewayAddress)
+	if err != nil {
+		return err
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 2 * time.Minute
+	g := &modelGateway{key: key, host: gatewayAddress, upstream: "https://chatgpt.com/backend-api/codex/responses",
+		wordFile: c.gatewayFile("gateway-words.txt"), accounts: c.gatewayAccounts, slots: make(chan struct{}, 8),
+		client:   &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		sessions: make(map[string]gatewayRoute), cooldown: make(map[string]time.Time), load: make(map[string]int)}
+	server := &http.Server{Handler: g, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10}
+	c.gateway.server = server
+	go func() {
+		err := server.Serve(l)
+		transport.CloseIdleConnections()
+		if !errors.Is(err, http.ErrServerClosed) {
+			c.mu.Lock()
+			if c.gateway.server == server {
+				c.gateway.problem = err
+				c.gateway.server = nil
+				c.renderLocked()
+			}
+			c.mu.Unlock()
+		}
+	}()
+	return nil
+}
+
+func (c *menuController) gatewayAccounts() []routeAccount {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []routeAccount
+	for _, p := range c.profiles {
+		if p.ID == "" || p.Err != nil || !slices.Contains(c.gateway.settings.Accounts, p.ID) {
+			continue
+		}
+		q := c.results[p.Name]
+		if errors.Is(q.Err, errLoginExpired) || q.Usage == nil || q.Cached {
+			continue
+		}
+		limit := mapAt(q.Usage, "rate_limit")
+		if limit["allowed"] == false || limit["limit_reached"] == true {
+			continue
+		}
+		left := float64(-1)
+		for _, win := range q.Windows {
+			if strings.HasPrefix(win.Key, "main:") && win.Used != nil {
+				pct := max(0, 100-*win.Used)
+				if left == -1 || pct < left {
+					left = pct
+				}
+			}
+		}
+		if left > 0 {
+			out = append(out, routeAccount{p, left})
+		}
+	}
+	return out
+}
+
+func (c *menuController) gatewayMenu() menuEntry {
+	var accounts []menuEntry
+	for _, p := range c.profiles {
+		if p.ID != "" {
+			accounts = append(accounts, menuEntry{Title: p.Label, Action: "gateway-account:" + p.Name, Checked: slices.Contains(c.gateway.settings.Accounts, p.ID)})
+		}
+	}
+	if len(accounts) == 0 {
+		accounts = append(accounts, line("请先添加账号"))
+	}
+	items := []menuEntry{{Title: "启用本地网关", Action: "gateway-toggle", Checked: c.gateway.server != nil}, {Title: "参与分配的账号", Children: accounts},
+		action("编辑脱敏词表…", "gateway-words"), action("接入 Codex 桌面端…", "gateway-desktop"), action("安装 CLI 配置方案…", "gateway-profile")}
+	if c.gateway.problem != nil {
+		items = append(items, line("网关异常："+c.gateway.problem.Error()))
+	}
+	return menuEntry{Title: "本地网关", Children: items}
+}
+
+func (c *menuController) gatewayAction(op string, p profile) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch op {
+	case "gateway-words":
+		if _, err := c.ensureGatewayFiles(); err != nil {
+			return err
+		}
+		return exec.Command("/usr/bin/open", "-e", c.gatewayFile("gateway-words.txt")).Run()
+	case "gateway-profile", "gateway-desktop":
+		if _, err := c.ensureGatewayFiles(); err != nil {
+			return err
+		}
+		dir := os.Getenv("CODEX_HOME")
+		if dir == "" {
+			dir = filepath.Dir(c.store.canonical)
+		}
+		if op == "gateway-desktop" {
+			binary, err := findCLI()
+			if err != nil {
+				return err
+			}
+			go func() {
+				if err := registerGatewayProvider(binary, dir, c.gatewayFile("gateway.key")); err != nil {
+					displayMessage("接入 Codex 未完成", err.Error())
+					return
+				}
+				displayMessage("Tide 已加入模型提供商", "在 Codex 桌面端选择 Tide 作为新会话的模型提供商。若列表尚未更新，请重新打开客户端。")
+			}()
+			return nil
+		}
+		content := gatewayProfile(c.gatewayFile("gateway.key"))
+		path := filepath.Join(dir, "tide.config.toml")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+		if err := createGatewayFile(path, content); err != nil {
+			if !errors.Is(err, os.ErrExist) {
+				return err
+			}
+			raw, e := readRegular(path)
+			if e != nil || !bytes.Equal(raw, content) {
+				return errors.New("tide.config.toml 已存在且内容不同，请先检查该文件")
+			}
+		}
+		displayMessage("Tide 配置方案已就绪", "启用网关后，运行 codex --profile tide 开始新会话。")
+		return nil
+	}
+	next := c.gateway.settings
+	next.Accounts = slices.Clone(next.Accounts)
+	switch op {
+	case "gateway-toggle":
+		next.Enabled = c.gateway.server == nil
+		if next.Enabled {
+			if len(next.Accounts) == 0 {
+				return errors.New("请先勾选参与分配的账号")
+			}
+			if err := c.listenGateway(); err != nil {
+				return err
+			}
+		}
+	case "gateway-account":
+		if p.ID == "" {
+			return errors.New("账号身份不可用")
+		}
+		if i := slices.Index(next.Accounts, p.ID); i >= 0 {
+			next.Accounts = slices.Delete(next.Accounts, i, i+1)
+		} else {
+			next.Accounts = append(next.Accounts, p.ID)
+		}
+	default:
+		return errors.New("未知网关操作")
+	}
+	data, err := json.Marshal(next)
+	if err == nil {
+		err = writePrivate(c.gatewayFile("gateway.json"), data)
+	}
+	if err != nil {
+		if op == "gateway-toggle" && next.Enabled {
+			c.gateway.server.Close()
+			c.gateway.server = nil
+		}
+		return err
+	}
+	c.gateway.settings = next
+	if !next.Enabled && c.gateway.server != nil {
+		c.gateway.server.Close()
+		c.gateway.server = nil
+	}
+	c.gateway.problem = nil
+	c.renderLocked()
+	return nil
+}
+
+func gatewayProfile(key string) []byte {
+	return []byte(fmt.Sprintf(`model_provider = "tide"
+
+[model_providers.tide]
+name = "Tide"
+base_url = "http://%s/v1"
+wire_api = "responses"
+supports_websockets = false
+
+[model_providers.tide.auth]
+command = "/bin/cat"
+args = [%q]
+`, gatewayAddress, key))
+}
