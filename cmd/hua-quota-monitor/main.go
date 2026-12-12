@@ -727,7 +727,7 @@ func handleMenuAction(value string) {
 				displayMessage("Codex 接管", err.Error())
 			}
 		}()
-	case "automatic", "round-robin", "reorder", "weight-up", "weight-down", "weighted", "gateway-mask", "privacy-off", "privacy-astrlink", "privacy-privacy-filter", "gateway-account", "gateway-profile":
+	case "automatic", "round-robin", "reorder", "weight-up", "weight-down", "weighted", "gateway-summary", "gateway-mask", "privacy-off", "privacy-astrlink", "privacy-privacy-filter", "gateway-account", "gateway-profile":
 		if err := c.gatewayAction(operation, item, argument); err != nil {
 			displayMessage("本地网关", err.Error())
 		}

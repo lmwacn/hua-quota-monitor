@@ -727,7 +727,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"https://github.com/lmwacn/codex-tide"]];
         return;
     }
-    if ([operation isEqual:@"takeover-on"] || [operation isEqual:@"takeover-off"] || [operation hasPrefix:@"startup-"] || [operation hasPrefix:@"gateway-account:"] || [@[@"gateway-toggle",@"gateway-mask",@"balance"] containsObject:operation])
+    if ([operation isEqual:@"takeover-on"] || [operation isEqual:@"takeover-off"] || [operation hasPrefix:@"startup-"] || [operation hasPrefix:@"gateway-account:"] || [@[@"gateway-toggle",@"gateway-mask",@"gateway-summary",@"balance"] containsObject:operation])
         sender.state = sender.state == NSControlStateValueOn ? NSControlStateValueOff : NSControlStateValueOn;
     quotaMenuAction((char *)operation.UTF8String);
 }
@@ -983,7 +983,23 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         again.contentTintColor = NSColor.controlAccentColor;
         again.font = [NSFont systemFontOfSize:12];
     }
-    [client setFrameSize:NSMakeSize(width,44+hintHeight)];
+    CGFloat summaryTop = NSMaxY(note.frame)+9;
+    NSBox *summaryLine = [[[NSBox alloc] initWithFrame:NSMakeRect(12,summaryTop,width-24,1)] autorelease];
+    summaryLine.boxType = NSBoxSeparator;
+    [client addSubview:summaryLine];
+    label(client,@"跨账号摘要",NSMakeRect(12,summaryTop+8,width-76,20),[NSFont boldSystemFontOfSize:14],NSColor.labelColor);
+    NSString *summaryHint = @"原生压缩时额外生成一份摘要，会消耗额度";
+    label(client,summaryHint,NSMakeRect(12,summaryTop+30,width-76,17),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor);
+    NSSwitch *portable = [[[NSSwitch alloc] initWithFrame:NSMakeRect(width-52,summaryTop+15,40,24)] autorelease];
+    portable.identifier = @"gateway-summary";
+    portable.accessibilityLabel = @"跨账号摘要";
+    portable.accessibilityHelp = summaryHint;
+    portable.state = [panel[@"portable_summary"] boolValue];
+    portable.enabled = !busy;
+    portable.target = self;
+    portable.action = @selector(settingAction:);
+    [client addSubview:portable];
+    [client setFrameSize:NSMakeSize(width,summaryTop+55)];
     CGFloat statsTop = NSMaxY(client.frame)+13;
     NSDictionary *stats = panel[@"stats"];
     NSDictionary *tokens = stats[@"tokens"];

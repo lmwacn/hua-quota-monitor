@@ -36,6 +36,7 @@ type responseEvents struct {
 	line                  []byte
 	response              json.RawMessage
 	invalid               bool
+	seals                 []string
 }
 
 func (s *responseEvents) feed(chunk []byte) {
@@ -67,6 +68,7 @@ func (s *responseEvents) readLine() {
 	var event struct {
 		Type     string
 		Delta    json.RawMessage
+		Item     json.RawMessage
 		Response json.RawMessage
 	}
 	if json.Unmarshal(line, &event) != nil {
@@ -80,6 +82,13 @@ func (s *responseEvents) readLine() {
 				s.first = s.received
 			}
 			s.last = s.received
+		}
+	case "response.output_item.done":
+		if mayHaveCheckpoint(event.Item) {
+			var cp checkpointItem
+			if json.Unmarshal(event.Item, &cp) == nil {
+				s.seals = append(s.seals, checkpointSeals([]checkpointItem{cp})...)
+			}
 		}
 	case "response.completed":
 		s.response = event.Response

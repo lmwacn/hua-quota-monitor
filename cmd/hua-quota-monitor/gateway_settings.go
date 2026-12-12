@@ -21,14 +21,15 @@ import (
 )
 
 type gatewaySettings struct {
-	RoundRobin   bool           `json:"round_robin,omitempty"`
-	DisplayOrder []string       `json:"display_order,omitempty"`
-	Weighted     bool           `json:"weighted,omitempty"`
-	Weights      map[string]int `json:"weights,omitempty"`
-	Model        string         `json:"privacy_model,omitempty"`
-	Automatic    bool           `json:"automatic_mask"`
-	Enabled      bool           `json:"enabled"`
-	Accounts     []string       `json:"accounts"`
+	RoundRobin      bool           `json:"round_robin,omitempty"`
+	DisplayOrder    []string       `json:"display_order,omitempty"`
+	Weighted        bool           `json:"weighted,omitempty"`
+	Weights         map[string]int `json:"weights,omitempty"`
+	Model           string         `json:"privacy_model,omitempty"`
+	PortableSummary bool           `json:"portable_summary,omitempty"`
+	Automatic       bool           `json:"automatic_mask"`
+	Enabled         bool           `json:"enabled"`
+	Accounts        []string       `json:"accounts"`
 }
 
 type gatewayService struct {
@@ -136,6 +137,15 @@ func (c *menuController) listenGateway() error {
 		}, automatic: func() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.gateway.settings.Automatic }, wordFile: c.gatewayFile("gateway-words.txt"), accounts: c.gatewayAccounts, slots: make(chan struct{}, 8),
 		client:   &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		sessions: make(map[string]gatewayRoute), cooldown: make(map[string]time.Time), load: make(map[string]int)}
+	g.summaryEnabled = func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.gateway.settings.PortableSummary
+	}
+	if err := g.loadCheckpoints(c.gatewayFile("gateway-checkpoints.json")); err != nil {
+		l.Close()
+		return err
+	}
 	if err := g.loadSessions(c.gatewayFile("gateway-sessions.json")); err != nil {
 		l.Close()
 		return err
@@ -329,6 +339,8 @@ func (c *menuController) gatewayActionLocked(op string, p profile, argument stri
 		next.Model = name
 	case "privacy-off":
 		next.Model = ""
+	case "gateway-summary":
+		next.PortableSummary = !next.PortableSummary
 	case "gateway-mask":
 		next.Automatic = !next.Automatic
 	case "gateway-account":

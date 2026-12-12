@@ -388,6 +388,15 @@
       toggle("接管 Codex",c.managed,c.managed?"takeover-off":"takeover-on",c.busy || (!c.managed && (!running || !panel.available)))),
       el("p","description muted",c.problem || c.reload_hint || c.failure || hint));
     if (c.retry_reload && !c.problem) take.append(describe(button("重试","link","takeover-retry",c.busy),"重试连接 Codex 后台"));
+    const summaryLabel = el("div");
+    const cost = el("p","muted","原生压缩时额外生成一份摘要，会消耗额度");
+    cost.id = "summary-cost";
+    summaryLabel.append(el("h2","","跨账号摘要"),cost);
+    const portable = toggle("跨账号摘要",panel.portable_summary,"gateway-summary",c.busy);
+    portable.setAttribute("aria-describedby",cost.id);
+    const summaryRow = row(summaryLabel,portable);
+    summaryRow.classList.add("routing","split");
+    take.append(summaryRow);
     main.append(gateway,take);
     const stats = panel.stats || {}, t = stats.tokens || {};
     const numbers = el("div","stats");

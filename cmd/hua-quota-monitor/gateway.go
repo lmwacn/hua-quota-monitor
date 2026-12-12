@@ -49,6 +49,9 @@ type modelGateway struct {
 
 	mu             sync.Mutex
 	sessions       map[string]gatewayRoute
+	checkpoints    checkpointStore
+	summaryJobs    map[string]time.Time
+	summaryEnabled func() bool
 	persistMu      sync.Mutex
 	sessionFile    string
 	cooldown       map[string]time.Time
@@ -168,8 +171,13 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		gatewayError(w, 400, err.Error())
 		return
 	}
+	portable := native && strings.HasSuffix(r.URL.Path, "/responses/compact") && g.canSummarize()
 	if strings.HasSuffix(r.URL.Path, "/responses/compact") {
-		body, err = compactRequest(body)
+		if portable {
+			body, err = portableSummaryRequest(body)
+		} else {
+			body, err = compactRequest(body)
+		}
 		if err != nil {
 			gatewayError(w, 400, err.Error())
 			return
@@ -180,7 +188,7 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		bucket.Lock()
 		defer bucket.Unlock()
 	}
-	g.forward(w, r, body, session, bound, &trace)
+	g.forward(w, r, body, session, bound, &trace, mask, portable)
 }
 
 func (g *modelGateway) prepare(r *http.Request, raw []byte, mask textMask, trace *routeEntry) ([]byte, string, bool, error) {
@@ -314,12 +322,50 @@ func (g *modelGateway) reserve(previous gatewayRoute, bound bool, tried map[stri
 	return pick, strategy
 }
 
-func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []byte, session string, bound bool, trace *routeEntry) {
+func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []byte, session string, bound bool, trace *routeEntry, mask textMask, portable bool) {
 	tried := map[string]bool{}
 	previous := g.previousRoute(session)
 	native := strings.HasPrefix(r.URL.Path, nativePrefix+"/")
+	var owner gatewayRoute
+	if native && bound {
+		var err error
+		owner, err = g.checkpointOwner(body)
+		if err != nil {
+			gatewayError(w, 409, "摘要归属冲突，请回原线路继续")
+			return
+		}
+	}
+	hasOwner := owner.Account != ""
+	transferred := false
 	replay := previous.Replay
-	if native && bound && replay {
+	if hasOwner && previous.Account == "" {
+		// 摘要归属比会话绑定保留更久，不能用它推断同一请求里其他私有引用的归属。
+		body, _ = portableHistory(body)
+		if hasOtherReferences(body) {
+			trace.Strategy = "私有引用缺少会话绑定"
+			gatewayError(w, 409, "仅能确认摘要归属，其他私有引用的会话绑定已失效，请恢复原线路")
+			return
+		}
+		previous = owner
+	} else if hasOwner && previous.Account != owner.Account {
+		// 此时其他私有引用可能属于当前会话账号，不能整包交给摘要原账号。
+		var private *bool
+		if previous.Replay {
+			private = &bound
+		}
+		next, ok, err := g.restoreSummary(r, body, mask, trace, private)
+		if err != nil {
+			gatewayError(w, 503, "跨账号摘要检查失败")
+			return
+		}
+		if !ok {
+			trace.Strategy = "会话与摘要归属冲突"
+			gatewayError(w, 409, "会话与原生摘要归属不同，无法安全迁移，请恢复原线路")
+			return
+		}
+		body, bound, transferred, replay = next, previous.Replay && bound, true, true
+	}
+	if native && bound && replay && !transferred {
 		body, bound = portableHistory(body)
 	}
 	for r.Context().Err() == nil {
@@ -333,6 +379,17 @@ func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []by
 				}
 			}
 		}
+		if a.ID == "" && native && bound && !transferred {
+			next, ok, err := g.restoreSummary(r, body, mask, trace, nil)
+			if err != nil {
+				gatewayError(w, 503, "无法安全读取或检查跨账号摘要，未转发")
+				return
+			}
+			if ok {
+				body, bound, replay, transferred = next, false, true, true
+				a, strategy = g.reserve(g.previousRoute(session), false, tried)
+			}
+		}
 		// 接管前的原生会话没有网关绑定。不可重放的内容只走已验证的当前登录，
 		// 仍须满足参与路由、额度及冷却条件，不能轮询其他账号。
 		if a.ID == "" && native && bound && previous.Account == "" && len(tried) == 0 {
@@ -340,6 +397,17 @@ func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []by
 				a, _ = g.reserve(gatewayRoute{Account: login}, true, tried)
 				strategy = "原登录续接"
 			}
+		}
+		switch {
+		case transferred:
+			strategy = "跨账号摘要续接 · " + strategy
+		case hasOwner:
+			strategy = "摘要原账号 · " + strategy
+		case native && hasPortableSummary(body):
+			strategy = "文本摘要续接 · " + strategy
+		}
+		if portable {
+			strategy = "生成文本摘要 · " + strategy
 		}
 		if len(tried) == 0 {
 			trace.Strategy = strategy
@@ -356,7 +424,11 @@ func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []by
 						gatewayError(w, 409, "缺少原账号绑定，无法续接服务端引用或加密摘要，请回原线路继续")
 					}
 				} else {
-					gatewayError(w, 409, "原会话账号不可用，请检查参与路由、登录和额度")
+					if hasOwner {
+						gatewayError(w, 409, "加密摘要的原账号不可用，暂无可用的跨账号摘要，请恢复原账号参与路由")
+					} else {
+						gatewayError(w, 409, "原会话账号不可用，请检查参与路由、登录和额度")
+					}
 				}
 			} else {
 				gatewayError(w, 503, "暂无可用额度账号，请检查网关账号和额度")
@@ -364,7 +436,7 @@ func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []by
 			return
 		}
 		tried[a.ID] = true
-		retry := g.attempt(w, r, body, session, a, replay, trace)
+		retry := g.attempt(w, r, body, session, a, replay, trace, mask, portable, false)
 		g.mu.Lock()
 		g.load[a.ID]--
 		g.mu.Unlock()
@@ -374,7 +446,7 @@ func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []by
 	}
 }
 
-func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []byte, session string, a routeAccount, replay bool, trace *routeEntry) bool {
+func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []byte, session string, a routeAccount, replay bool, trace *routeEntry, mask textMask, portable, retried bool) bool {
 	raw, err := readRegular(a.Path)
 	if err != nil {
 		return true
@@ -408,6 +480,24 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 	}
 	defer response.Body.Close()
 	trace.Accounts[len(trace.Accounts)-1] = fmt.Sprintf("%s (%d)", name, response.StatusCode)
+	native := strings.HasPrefix(r.URL.Path, nativePrefix+"/")
+	if native && !retried && refusedSeal(response) {
+		next, ok, err := g.restoreSummary(r, body, mask, trace, nil)
+		if err != nil {
+			gatewayError(w, 503, "跨账号摘要检查失败")
+			return false
+		}
+		label := "改用跨账号摘要重试"
+		if !ok {
+			next, _ = portableHistory(body)
+			label = "移除可省略的密文后重试"
+		}
+		if !bytes.Equal(next, body) && g.stillEligible(a.ID) {
+			response.Body.Close()
+			trace.Strategy += " → " + label
+			return g.attempt(w, r, next, session, a, true, trace, mask, portable, true)
+		}
+	}
 	if response.StatusCode == 401 {
 		g.backoff(a.ID, time.Minute)
 		return true
@@ -444,10 +534,17 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 	success := response.StatusCode >= 200 && response.StatusCode < 300
 	compact := strings.HasSuffix(r.URL.Path, "/responses/compact")
 	if compact && success {
-		result, err := compactResponse(response.Body, body, trace)
+		decode := compactResponse
+		if portable {
+			decode = portableSummaryResponse
+		}
+		result, err := decode(response.Body, body, trace)
 		if err != nil {
 			gatewayError(w, 502, "上游未返回完整的压缩结果")
 			return false
+		}
+		if native && !portable && g.rememberCheckpoints(result, a.ID) != nil {
+			trace.Strategy += " · 摘要归属保存失败"
 		}
 		response.Body = io.NopCloser(bytes.NewReader(result))
 		response.Header.Set("Content-Type", "application/json")
@@ -482,7 +579,6 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 	if !success || trace.interrupted || r.Context().Err() != nil {
 		return false
 	}
-	native := strings.HasPrefix(r.URL.Path, nativePrefix+"/")
 	// 原生响应可能在 HTTP 200 后返回失败事件，不能把试探账号写成会话归属。
 	if measure {
 		if !events.completed() {
@@ -491,6 +587,9 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 			}
 		} else {
 			trace.Tokens = events.tokens()
+			if native {
+				g.trackCheckpoint(req, body, &events, a, trace)
+			}
 			if g.verified != nil && native {
 				g.verified()
 			}
