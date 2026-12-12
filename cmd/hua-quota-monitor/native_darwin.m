@@ -37,6 +37,8 @@ NSMenu *quota_menu_for_entries(NSArray *items) {
         NSString *action = entry[@"action"];
         NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:entry[@"title"] ?: @""
             action:action ? @selector(select:) : nil keyEquivalent:@""];
+        NSString *symbol = entry[@"symbol"];
+        if (symbol) item.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
         item.target = target;
         item.representedObject = action;
         item.toolTip = entry[@"tooltip"];

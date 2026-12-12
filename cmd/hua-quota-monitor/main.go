@@ -32,6 +32,7 @@ import (
 )
 
 type menuEntry struct {
+	Symbol    string      `json:"symbol,omitempty"`
 	Title     string      `json:"title,omitempty"`
 	Tooltip   string      `json:"tooltip,omitempty"`
 	Action    string      `json:"action,omitempty"`
@@ -463,7 +464,12 @@ func (c *menuController) renderLocked() {
 	accounts = append(accounts, management...)
 	model.Items = append(model.Items, divider(), menuEntry{Title: "账号监控", Children: accounts},
 		action("刷新所有账号", "refresh"))
-	settings := []menuEntry{balance, c.gatewayMenu(), action("打开额度趋势面板", "dashboard"), action("同步本地项目…", "sync"), divider(), action("退出", "quit")}
+	settings := []menuEntry{
+		c.gatewayMenu(),
+		{Title: "额度趋势", Action: "dashboard", Symbol: "chart.xyaxis.line"},
+		{Title: "同步本地项目…", Action: "sync", Symbol: "arrow.triangle.2.circlepath"},
+		divider(), balance, divider(), action("退出 Tide", "quit"),
+	}
 	model.Items = append(model.Items, settings...)
 	model.Panel = c.panelModelLocked(main, management, settings)
 	encoded, err := json.Marshal(model)

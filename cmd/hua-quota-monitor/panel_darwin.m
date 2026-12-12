@@ -345,7 +345,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 }
 
 - (void)manage:(NSButton *)sender {
-    [self showMenu:_model[@"panel"][@"settings"] from:sender belowButton:NO];
+    [self showMenu:_model[@"panel"][@"settings"] from:sender belowButton:YES];
 }
 
 - (void)addAccount:(NSButton *)sender {

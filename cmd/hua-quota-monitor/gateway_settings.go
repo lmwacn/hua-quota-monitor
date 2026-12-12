@@ -172,11 +172,16 @@ func (c *menuController) gatewayMenu() menuEntry {
 		accounts = append(accounts, line("请先添加账号"))
 	}
 	items := []menuEntry{{Title: "启用本地网关", Action: "gateway-toggle", Checked: c.gateway.server != nil}, {Title: "参与分配的账号", Children: accounts},
-		action("编辑脱敏词表…", "gateway-words"), action("接入 Codex 桌面端…", "gateway-desktop"), action("安装 CLI 配置方案…", "gateway-profile")}
+		action("编辑脱敏词表…", "gateway-words"), divider(), action("接入 Codex 桌面端…", "gateway-desktop"), action("安装 CLI 配置方案…", "gateway-profile")}
+	state := "未开启"
+	if c.gateway.server != nil {
+		state = "运行中"
+	}
 	if c.gateway.problem != nil {
+		state = "异常"
 		items = append(items, line("网关异常："+c.gateway.problem.Error()))
 	}
-	return menuEntry{Title: "本地网关", Children: items}
+	return menuEntry{Title: "本地网关 · " + state, Symbol: "point.3.connected.trianglepath.dotted", Children: items}
 }
 
 func (c *menuController) gatewayAction(op string, p profile) error {
