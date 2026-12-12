@@ -3,8 +3,8 @@
 
 static const CGFloat PanelWidth = 336;
 static const CGFloat PanelInset = 11;
-static const CGFloat AccountsTop = 40;
-static const CGFloat AccountsHeightLimit = 404;
+static const CGFloat AccountsTop = 76;
+static const CGFloat AccountsHeightLimit = 374;
 static const CGFloat RowHeight = 96;
 static const CGFloat TileHeight = 84;
 
@@ -405,13 +405,35 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     NSSegmentedControl *tabs = [NSSegmentedControl segmentedControlWithLabels:@[@"额度", @"设置"]
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(selectPage:)];
     tabs.segmentStyle = NSSegmentStyleRounded;
-    tabs.frame = NSMakeRect((PanelWidth - 150)/2, 7, 150, 26);
+    CGFloat width = PanelWidth - 2 * PanelInset;
+    tabs.frame = NSMakeRect(PanelInset, 37, width, 28);
+    tabs.segmentDistribution = NSSegmentDistributionFillEqually;
     tabs.selectedSegment = _settingsPage ? 1 : 0;
     tabs.accessibilityLabel = @"Tide 页面";
     [content addSubview:tabs];
     NSButton *reload = toolbar_button(content, @"arrow.clockwise", @"刷新所有账号", PanelWidth - 39,
                                       self, @selector(refresh:));
     reload.enabled = ![_model[@"panel"][@"updating"] boolValue];
+}
+
+- (void)addFooterTo:(NSView *)content y:(CGFloat)y {
+    NSBox *line = [[[NSBox alloc] initWithFrame:NSMakeRect(0,y,PanelWidth,1)] autorelease];
+    line.boxType = NSBoxSeparator;
+    [content addSubview:line];
+    NSButton *primary = button(content, _settingsPage ? @"额度趋势" : @"添加账号",
+        NSMakeRect(PanelInset,y+5,86,25), self, _settingsPage ? @selector(settingAction:) : @selector(addAccount:));
+    primary.identifier = _settingsPage ? @"dashboard" : @"add-account";
+    primary.image = [NSImage imageWithSystemSymbolName:_settingsPage ? @"chart.xyaxis.line" : @"plus" accessibilityDescription:nil];
+    NSButton *quit = button(content, @"退出", NSMakeRect(PanelWidth-PanelInset-56,y+5,56,25), self, @selector(settingAction:));
+    quit.identifier = @"quit";
+    quit.accessibilityLabel = @"退出 Tide";
+    quit.image = [NSImage imageWithSystemSymbolName:@"power" accessibilityDescription:nil];
+    for (NSButton *control in @[primary,quit]) {
+        control.bordered = NO;
+        control.imagePosition = NSImageLeading;
+        control.contentTintColor = NSColor.secondaryLabelColor;
+        control.font = [NSFont systemFontOfSize:12];
+    }
 }
 
 - (void)settingAction:(NSButton *)sender {
@@ -427,9 +449,8 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     CGFloat width = NSWidth(document.frame);
     label(document, title, NSMakeRect(5,y,width-10,17), [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold], NSColor.secondaryLabelColor);
     y += 21;
-    QuotaPanelView *card = panel_view(NSMakeRect(0,y,width,entries.count*30+6));
-    card.fill = NSColor.controlBackgroundColor;
-    card.cornerRadius = 9;
+    QuotaPanelView *card = panel_view(NSMakeRect(0,y,width,entries.count*35+6));
+
     [document addSubview:card];
     CGFloat row = 3;
     for (NSDictionary *entry in entries) {
@@ -445,7 +466,11 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             } else {
                 control = [NSButton buttonWithTitle:entry[@"title"] target:self action:@selector(settingAction:)];
                 control.bordered = NO;
-                control.contentTintColor = NSColor.controlAccentColor;
+                NSDictionary *symbols = @{@"gateway-words":@"text.badge.checkmark", @"gateway-desktop":@"desktopcomputer",
+                    @"gateway-profile":@"terminal", @"sync":@"arrow.triangle.2.circlepath"};
+                control.image = [NSImage imageWithSystemSymbolName:symbols[op] ?: @"chevron.right" accessibilityDescription:nil];
+                control.imagePosition = NSImageLeading;
+                control.contentTintColor = NSColor.labelColor;
             }
             control.frame = NSMakeRect(10,row,width-20,30);
             control.identifier = op;
@@ -454,7 +479,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             control.lineBreakMode = NSLineBreakByTruncatingTail;
             [card addSubview:control];
         }
-        row += 30;
+        row += 35;
     }
     return NSMaxY(card.frame)+10;
 }
@@ -475,7 +500,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
                 else if ([op isEqual:@"gateway-desktop"] || [op isEqual:@"gateway-profile"]) [clients addObject:child];
                 else if (!child[@"separator"]) [gateway addObject:child];
             }
-        } else if (entry[@"action"]) [other addObject:entry];
+        } else if (entry[@"action"] && ![@[@"quit",@"dashboard"] containsObject:entry[@"action"]]) [other addObject:entry];
     }
     CGFloat y = [self addSettingsGroup:status entries:gateway to:document y:0];
     y = [self addSettingsGroup:@"参与分配的账号" entries:accounts to:document y:y];
@@ -484,8 +509,9 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     y = [self addSettingsGroup:@"通用" entries:other to:document y:y];
     [document setFrameSize:NSMakeSize(width,y)];
     CGFloat height = MIN(AccountsHeightLimit,y);
-    QuotaPanelView *content = panel_view(NSMakeRect(0,0,PanelWidth,AccountsTop+height+6));
+    QuotaPanelView *content = panel_view(NSMakeRect(0,0,PanelWidth,AccountsTop+height+35));
     [self addNavigationTo:content];
+    [self addFooterTo:content y:AccountsTop+height];
     _scroll = panel_scroll(document, height);
     [content addSubview:_scroll];
     return content;
@@ -671,12 +697,6 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         CGFloat baseHeight = tileY + tileHeight + 6;
         QuotaPanelView *row = panel_view(NSMakeRect(0, y, width, baseHeight));
         row.identifier = account[@"name"];
-        row.fill = NSColor.controlBackgroundColor;
-        row.wantsLayer = YES;
-        row.layer.cornerRadius = 10;
-        row.layer.borderWidth = 0.5;
-        row.layer.borderColor = NSColor.separatorColor.CGColor;
-        row.cornerRadius = 10;
         NSString *name = account[@"label"];
         NSMutableArray *meta = [NSMutableArray array];
         BOOL active = [account[@"active"] boolValue];
@@ -804,12 +824,9 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     else if ([panel[@"updated"] length]) status = [@"更新于 " stringByAppendingString:panel[@"updated"]];
     if ([panel[@"has_error"] boolValue]) status = [status stringByAppendingString:@" · 部分查询失败"];
     else if (self.accounts.count && ![panel[@"active"] length]) status = [status stringByAppendingString:@" · 当前登录未匹配"];
-    label(content, status, NSMakeRect(PanelInset + 87, footerY + 9, width - 90, 16),
-          [NSFont systemFontOfSize:10], NSColor.secondaryLabelColor).alignment = NSTextAlignmentRight;
-    NSButton *add = button(content, @"＋ 添加账号", NSMakeRect(PanelInset, footerY + 5, 82, 24),
-           self, @selector(addAccount:));
-    add.bordered = NO;
-    add.contentTintColor = NSColor.systemGreenColor;
+    label(content, status, NSMakeRect(PanelInset + 90, footerY + 10, width - 149, 16),
+          [NSFont systemFontOfSize:10], NSColor.secondaryLabelColor).alignment = NSTextAlignmentCenter;
+    [self addFooterTo:content y:footerY];
     return content;
 }
 
