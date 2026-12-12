@@ -74,6 +74,8 @@ func startupState() (string, error) {
 	return "已开启", nil
 }
 
+func detachStartup() {}
+
 func setStartup(enabled bool) error {
 	state, err := startupState()
 	if err != nil {

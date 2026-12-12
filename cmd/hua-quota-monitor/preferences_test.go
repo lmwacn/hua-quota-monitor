@@ -3,6 +3,8 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +29,54 @@ func TestPreferencesLaunchOverrides(t *testing.T) {
 	}
 	if _, err := parseStartup("", false); err == nil {
 		t.Fatal("空结果被视为已启用")
+	}
+}
+
+func TestPlistKeepsAlive(t *testing.T) {
+	for _, raw := range []string{`{"KeepAlive":true}`, `{"KeepAlive":{"SuccessfulExit":false}}`} {
+		if !plistKeepsAlive([]byte(raw)) {
+			t.Fatal(raw)
+		}
+	}
+	for _, raw := range []string{`{"RunAtLoad":true}`, `{"KeepAlive":false}`, `{"KeepAlive":null}`, `not-json`} {
+		if plistKeepsAlive([]byte(raw)) {
+			t.Fatal(raw)
+		}
+	}
+}
+
+func TestDropKeepAliveRemovesRestart(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, startupLabel+".plist")
+	body := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>KeepAlive</key><true/>
+<key>Label</key><string>com.xiaomeng.codexmenubar</string>
+<key>RunAtLoad</key><true/>
+</dict></plist>`
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := dropKeepAlive(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := readStartupPlist(path)
+	var job struct {
+		RunAtLoad bool
+	}
+	if err != nil || plistKeepsAlive(raw) || json.Unmarshal(raw, &job) != nil || !job.RunAtLoad {
+		t.Fatal(string(raw), err)
+	}
+	if err := dropKeepAlive(path); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.plist")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := dropKeepAlive(link); !errors.Is(err, os.ErrInvalid) {
+		t.Fatal(err)
 	}
 }
 

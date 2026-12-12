@@ -831,6 +831,7 @@ func (c *menuController) quitLocked() {
 		if done != nil {
 			<-done
 		}
+		detachStartup()
 		quitNative()
 	}()
 }
