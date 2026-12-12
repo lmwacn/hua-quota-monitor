@@ -275,11 +275,10 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     id _localMonitor;
     id _globalMonitor;
     BOOL _trackingMenu;
-    BOOL _settingsPage;
+    NSInteger _page;
     CGFloat _slideFrom;
     NSTimeInterval _slideStart;
-    CGFloat _quotaOffset;
-    CGFloat _settingsOffset;
+    CGFloat _offsets[3];
     NSString *_switchTarget;
     NSPopover *_switchPopover;
 }
@@ -311,11 +310,18 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 }
 
 - (void)updateModel:(NSDictionary *)model {
-    BOOL settingsChanged = [_model[@"panel"][@"updating"] boolValue] != [model[@"panel"][@"updating"] boolValue] || ![_model[@"panel"][@"settings"] isEqual:model[@"panel"][@"settings"]];
+    NSDictionary *old = _model[@"panel"], *next = model[@"panel"];
+    BOOL (^changed)(NSString *) = ^BOOL(NSString *key) {
+        return old[key] != next[key] && ![old[key] isEqual:next[key]];
+    };
+    BOOL routesChanged = changed(@"routes");
+    BOOL quotaChanged = changed(@"accounts") || changed(@"updated") || changed(@"account_busy") || changed(@"has_error") || changed(@"additions") || changed(@"switch_message");
+    BOOL settingsChanged = changed(@"settings");
+    BOOL updatingChanged = changed(@"updating");
     if (_model != model) {
         NSString *oldTop = [self.accounts firstObject][@"name"];
         NSString *newTop = [model[@"panel"][@"accounts"] firstObject][@"name"];
-        if (!_settingsPage && _scroll && newTop && ![oldTop isEqualToString:newTop]) {
+        if (_page == 0 && _scroll && newTop && ![oldTop isEqualToString:newTop]) {
             [_scroll.contentView scrollToPoint:NSZeroPoint];
         }
         [_model release];
@@ -331,7 +337,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             [self cancelSwitch:nil];
         }
     }
-    if (_popover.shown && !_trackingMenu && (!_settingsPage || settingsChanged)) [self rebuild];
+    if (_popover.shown && !_trackingMenu && ((_page == 0 && quotaChanged) || (_page == 1 && routesChanged) || (_page == 2 && settingsChanged) || updatingChanged)) [self rebuild];
 }
 
 - (void)showMenu:(NSArray *)entries from:(NSView *)sender belowButton:(BOOL)below {
@@ -404,8 +410,8 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     [self stopOutsideMonitoring];
     _scroll = nil;
     _slideStart = 0;
-    _settingsPage = NO;
-    _settingsOffset = 0;
+    _page = 0;
+    memset(_offsets, 0, sizeof(_offsets));
     [self cancelSwitch:nil];
 }
 
@@ -441,15 +447,14 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 }
 
 - (void)selectPage:(NSSegmentedControl *)sender {
-    BOOL settings = sender.selectedSegment == 1;
-    if (settings == _settingsPage) return;
+    NSInteger page = sender.selectedSegment;
+    if (page < 0 || page > 2 || page == _page) return;
     [self cancelSwitch:nil];
-    if (_settingsPage) _settingsOffset = _scroll.contentView.bounds.origin.y;
-    else _quotaOffset = _scroll.contentView.bounds.origin.y;
-    _slideFrom = tab_position(_slideFrom, _settingsPage ? 1 : 0, _slideStart);
+    _offsets[_page] = _scroll.contentView.bounds.origin.y;
+    _slideFrom = tab_position(_slideFrom, _page, _slideStart);
     _slideStart = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 0 : NSProcessInfo.processInfo.systemUptime;
-    _settingsPage = settings;
-    [self rebuildAtOffset:settings ? _settingsOffset : _quotaOffset];
+    _page = page;
+    [self rebuildAtOffset:_offsets[page]];
     if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
         _scroll.alphaValue = 0;
         [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
@@ -462,13 +467,13 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 - (void)addNavigationTo:(NSView *)content {
     label(content, @"Tide", NSMakeRect(PanelInset + 3, 10, 56, 21),
           [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold], NSColor.labelColor);
-    TidePageTabs *tabs = [TidePageTabs segmentedControlWithLabels:@[@"额度", @"设置"]
+    TidePageTabs *tabs = [TidePageTabs segmentedControlWithLabels:@[@"额度", @"路由", @"设置"]
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(selectPage:)];
     tabs.segmentStyle = NSSegmentStyleRounded;
     CGFloat width = PanelWidth - 2 * PanelInset;
     tabs.frame = NSMakeRect(PanelInset, 37, width, 28);
     tabs.segmentDistribution = NSSegmentDistributionFillEqually;
-    tabs.selectedSegment = _settingsPage ? 1 : 0;
+    tabs.selectedSegment = _page;
     tabs.slideStart = _slideStart;
     tabs.slideFrom = _slideFrom;
     if (_slideStart > 0 && NSProcessInfo.processInfo.systemUptime < _slideStart + PageTransitionDuration) {
@@ -490,10 +495,10 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     NSBox *line = [[[NSBox alloc] initWithFrame:NSMakeRect(0,y,PanelWidth,1)] autorelease];
     line.boxType = NSBoxSeparator;
     [content addSubview:line];
-    NSButton *primary = button(content, _settingsPage ? @"额度趋势" : @"添加账号",
-        NSMakeRect(PanelInset,y+5,86,25), self, _settingsPage ? @selector(settingAction:) : @selector(addAccount:));
-    primary.identifier = _settingsPage ? @"dashboard" : @"add-account";
-    primary.image = [NSImage imageWithSystemSymbolName:_settingsPage ? @"chart.xyaxis.line" : @"plus" accessibilityDescription:nil];
+    NSButton *primary = button(content, _page != 0 ? @"额度趋势" : @"添加账号",
+        NSMakeRect(PanelInset,y+5,86,25), self, _page != 0 ? @selector(settingAction:) : @selector(addAccount:));
+    primary.identifier = _page != 0 ? @"dashboard" : @"add-account";
+    primary.image = [NSImage imageWithSystemSymbolName:_page != 0 ? @"chart.xyaxis.line" : @"plus" accessibilityDescription:nil];
     NSButton *quit = button(content, @"退出", NSMakeRect(PanelWidth-PanelInset-56,y+5,56,25), self, @selector(settingAction:));
     quit.identifier = @"quit";
     quit.accessibilityLabel = @"退出 Tide";
@@ -574,10 +579,61 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     }
     CGFloat y = [self addSettingsGroup:status entries:gateway to:document y:0];
     y = [self addSettingsGroup:@"参与分配的账号" entries:accounts to:document y:y];
-    y = [self addSettingsGroup:@"隐私脱敏" entries:privacy to:document y:y];
+    NSMutableArray *rules = [NSMutableArray array];
+    NSPopUpButton *models = [[[NSPopUpButton alloc] initWithFrame:NSMakeRect(width-172,0,162,26) pullsDown:NO] autorelease];
+    [models addItemWithTitle:@"不使用模型"];
+    models.lastItem.representedObject = @"privacy-off";
+    for (NSDictionary *entry in privacy) {
+        if ([entry[@"action"] hasPrefix:@"privacy-"]) {
+            [models addItemWithTitle:entry[@"title"]];
+            models.lastItem.representedObject = entry[@"action"];
+            if ([entry[@"checked"] boolValue]) [models selectItem:models.lastItem];
+        } else [rules addObject:entry];
+    }
+    y = [self addSettingsGroup:@"隐私脱敏" entries:rules to:document y:y];
+    label(document,@"本地识别模型",NSMakeRect(10,y,width-186,20),[NSFont systemFontOfSize:13],NSColor.labelColor);
+    [models setFrameOrigin:NSMakePoint(width-172,y-4)];
+    models.target = self;
+    models.action = @selector(selectPrivacyModel:);
+    models.accessibilityLabel = @"本地识别模型";
+    [document addSubview:models];
+    y += 32;
     y = [self addSettingsGroup:@"客户端接入" entries:clients to:document y:y];
     y = [self addSettingsGroup:@"通用" entries:other to:document y:y];
-    [document setFrameSize:NSMakeSize(width,y)];
+    return [self pageWithDocument:document height:y];
+}
+
+- (void)selectPrivacyModel:(NSPopUpButton *)sender {
+    quotaMenuAction((char *)[sender.selectedItem.representedObject UTF8String]);
+}
+
+- (NSView *)makeRoutes {
+    CGFloat width = PanelWidth-2*PanelInset;
+    QuotaPanelView *document = panel_view(NSMakeRect(0,0,width,0));
+    NSArray *rows = _model[@"panel"][@"routes"] ?: @[];
+    CGFloat y = 4;
+    for (NSDictionary *route in rows) {
+        NSString *title = [NSString stringWithFormat:@"#%@  %@", route[@"id"], route[@"model"]];
+        label(document,title,NSMakeRect(6,y,width-90,18),[NSFont boldSystemFontOfSize:13],NSColor.labelColor);
+        label(document,route[@"time"],NSMakeRect(width-75,y,69,18),[NSFont systemFontOfSize:12],NSColor.secondaryLabelColor).alignment = NSTextAlignmentRight;
+        NSArray *accounts = route[@"accounts"];
+        NSString *path = [accounts count] ? [accounts componentsJoinedByString:@" → "] : @"尚未转发";
+        label(document,path,NSMakeRect(6,y+20,width-12,18),[NSFont systemFontOfSize:13],NSColor.labelColor);
+        label(document,route[@"status"],NSMakeRect(6,y+40,width-12,17),[NSFont systemFontOfSize:11],NSColor.secondaryLabelColor);
+        NSBox *line = [[[NSBox alloc] initWithFrame:NSMakeRect(6,y+61,width-12,1)] autorelease];
+        line.boxType = NSBoxSeparator;
+        [document addSubview:line];
+        y+=69;
+    }
+    if (!rows.count) {
+        label(document,@"暂无路由记录",NSMakeRect(6,26,width-12,20),[NSFont boldSystemFontOfSize:14],NSColor.labelColor);
+        label(document,@"通过 Tide 网关发出请求后，可在这里查看处理账号。",NSMakeRect(6,51,width-12,20),[NSFont systemFontOfSize:12],NSColor.secondaryLabelColor);
+    }
+    return [self pageWithDocument:document height:MAX(y,110)];
+}
+
+- (NSView *)pageWithDocument:(NSView *)document height:(CGFloat)y {
+    [document setFrameSize:NSMakeSize(NSWidth(document.frame),y)];
     CGFloat height = MIN(AccountsHeightLimit,y);
     QuotaPanelView *content = popover_surface(NSMakeRect(0,0,PanelWidth,AccountsTop+height+35));
     [self addNavigationTo:content];
@@ -714,7 +770,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 }
 
 - (void)rebuildAtOffset:(CGFloat)offset {
-    NSView *content = _settingsPage ? [self makeSettings] : [self makeContent];
+    NSView *content = _page == 1 ? [self makeRoutes] : (_page == 2 ? [self makeSettings] : [self makeContent]);
     _popover.contentViewController.view = content;
     _popover.contentSize = content.frame.size;
     CGFloat limit = MAX(0, NSHeight(_scroll.documentView.frame) - NSHeight(_scroll.contentView.bounds));

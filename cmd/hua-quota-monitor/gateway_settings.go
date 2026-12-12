@@ -27,6 +27,7 @@ type gatewaySettings struct {
 }
 
 type gatewayService struct {
+	routes     []routeEntry
 	installing bool
 	settings   gatewaySettings
 	server     *http.Server
@@ -110,7 +111,7 @@ func (c *menuController) listenGateway() error {
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = 2 * time.Minute
-	g := &modelGateway{key: key, host: gatewayAddress, upstream: "https://chatgpt.com/backend-api/codex/responses",
+	g := &modelGateway{publish: c.publishRoute, key: key, host: gatewayAddress, upstream: "https://chatgpt.com/backend-api/codex/responses",
 		modelSlot: make(chan struct{}, 1), modelConfig: func() (string, string) {
 			c.mu.Lock()
 			defer c.mu.Unlock()
@@ -256,10 +257,11 @@ func (c *menuController) gatewayAction(op string, p profile) error {
 		}
 		name := strings.TrimPrefix(op, "privacy-")
 		if next.Model == name {
-			next.Model = ""
-		} else {
-			next.Model = name
+			return nil
 		}
+		next.Model = name
+	case "privacy-off":
+		next.Model = ""
 	case "gateway-mask":
 		next.Automatic = !next.Automatic
 	case "gateway-account":

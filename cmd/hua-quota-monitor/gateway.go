@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -35,6 +36,7 @@ type gatewayRoute struct {
 var errPrivacyModel = errors.New("本地隐私模型未就绪或推理失败，请检查模型安装；请求尚未发送")
 
 type modelGateway struct {
+	publish                       func(routeEntry)
 	modelConfig                   func() (string, string)
 	modelSlot                     chan struct{}
 	key, host, upstream, wordFile string
@@ -65,6 +67,14 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		gatewayError(w, 404, "仅支持 POST /v1/responses")
 		return
 	}
+	start := time.Now()
+	trace := routeEntry{ID: routeSequence.Add(1), Time: start.Format("15:04:05"), Status: "处理中"}
+	recorded := &routeWriter{ResponseWriter: w}
+	w = recorded
+	defer func() {
+		trace.Status = routeResult(recorded.status, start, r.Context().Err() != nil)
+		g.notifyRoute(trace)
+	}()
 	if enc := r.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
 		gatewayError(w, 415, "请发送未压缩的 JSON 请求")
 		return
@@ -81,6 +91,11 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		gatewayError(w, 413, "请求读取失败或超过 16 MiB")
 		return
 	}
+	var meta struct{ Model string }
+	if json.Unmarshal(raw, &meta) == nil {
+		trace.Model = routeModel(meta.Model)
+	}
+	g.notifyRoute(trace)
 	words, err := readGatewayWords(g.wordFile)
 	if err != nil {
 		gatewayError(w, 503, "请检查本机脱敏词表，请求尚未发送")
@@ -110,7 +125,7 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		bucket.Lock()
 		defer bucket.Unlock()
 	}
-	g.forward(w, r, body, session, bound)
+	g.forward(w, r, body, session, bound, &trace)
 }
 
 func (g *modelGateway) prepare(r *http.Request, raw []byte, mask textMask) ([]byte, string, bool, error) {
@@ -166,7 +181,7 @@ func (g *modelGateway) reserve(session string, bound bool, tried map[string]bool
 	return routeAccount{}, false
 }
 
-func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []byte, session string, bound bool) {
+func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []byte, session string, bound bool, trace *routeEntry) {
 	tried := map[string]bool{}
 	for r.Context().Err() == nil {
 		a, ok := g.reserve(session, bound, tried)
@@ -179,7 +194,7 @@ func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []by
 			return
 		}
 		tried[a.ID] = true
-		retry := g.attempt(w, r, body, session, a)
+		retry := g.attempt(w, r, body, session, a, trace)
 		g.mu.Lock()
 		g.load[a.ID]--
 		g.mu.Unlock()
@@ -189,7 +204,7 @@ func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []by
 	}
 }
 
-func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []byte, session string, a routeAccount) bool {
+func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []byte, session string, a routeAccount, trace *routeEntry) bool {
 	raw, err := readRegular(a.Path)
 	if err != nil {
 		return true
@@ -210,12 +225,19 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 	if session != "" {
 		req.Header.Set("Session_id", session)
 	}
+	name := a.Label
+	if name == "" {
+		name = a.Name
+	}
+	trace.Accounts = append(trace.Accounts, name)
+	g.notifyRoute(*trace)
 	response, err := g.client.Do(req)
 	if err != nil {
 		gatewayError(w, 502, "模型连接失败，请稍后重试")
 		return false
 	}
 	defer response.Body.Close()
+	trace.Accounts[len(trace.Accounts)-1] = fmt.Sprintf("%s (%d)", name, response.StatusCode)
 	if response.StatusCode == 401 {
 		g.backoff(a.ID, time.Minute)
 		return true

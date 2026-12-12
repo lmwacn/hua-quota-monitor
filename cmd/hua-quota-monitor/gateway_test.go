@@ -315,3 +315,29 @@ func TestGatewayModelFailureBlocksForwarding(t *testing.T) {
 		t.Fatalf("HTTP %d", got.Code)
 	}
 }
+
+func TestRouteHistoryCapturesFailover(t *testing.T) {
+	g := testGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("ChatGPT-Account-Id") == "alpha" {
+			w.WriteHeader(429)
+			fmt.Fprint(w, `{"error":{"type":"usage_limit_reached"}}`)
+			return
+		}
+		fmt.Fprint(w, "ok")
+	})
+	accounts := g.accounts()
+	accounts[0].Label = "A"
+	accounts[1].Label = "B"
+	g.accounts = func() []routeAccount { return append([]routeAccount(nil), accounts...) }
+	var record routeEntry
+	g.publish = func(e routeEntry) { record = e }
+	w := callGateway(g, `{"model":"example-model","input":"private prompt"}`, nil)
+	if w.Code != 200 || record.Model != "example-model" || strings.Join(record.Accounts, ",") != "A (429),B (200)" || !strings.HasPrefix(record.Status, "HTTP 200") {
+		t.Fatalf("%d %+v", w.Code, record)
+	}
+	id := record.ID
+	callGateway(g, `{}`, func(r *http.Request) { r.Header.Del("Authorization") })
+	if record.ID != id {
+		t.Fatal("未鉴权请求进入记录")
+	}
+}
