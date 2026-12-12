@@ -32,7 +32,11 @@ type gatewayRoute struct {
 	seen    time.Time
 }
 
+var errPrivacyModel = errors.New("本地隐私模型未就绪或推理失败，请检查模型安装；请求尚未发送")
+
 type modelGateway struct {
+	modelConfig                   func() (string, string)
+	modelSlot                     chan struct{}
 	key, host, upstream, wordFile string
 	automatic                     func() bool
 	accounts                      func() []routeAccount
@@ -89,7 +93,14 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.automatic != nil && g.automatic() {
 		mask = automaticMask{words}
 	}
-	body, session, bound, err := prepareModelRequest(raw, mask, r.Header.Get("Session_id"))
+	body, session, bound, err := g.prepare(r, raw, mask)
+	if r.Context().Err() != nil {
+		return
+	}
+	if errors.Is(err, errPrivacyModel) {
+		gatewayError(w, 503, err.Error())
+		return
+	}
 	if err != nil {
 		gatewayError(w, 400, err.Error())
 		return
@@ -100,6 +111,28 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer bucket.Unlock()
 	}
 	g.forward(w, r, body, session, bound)
+}
+
+func (g *modelGateway) prepare(r *http.Request, raw []byte, mask textMask) ([]byte, string, bool, error) {
+	var scan privacyScan
+	if g.modelConfig != nil {
+		model, root := g.modelConfig()
+		if model != "" {
+			select {
+			case g.modelSlot <- struct{}{}:
+				defer func() { <-g.modelSlot }()
+			case <-r.Context().Done():
+				return nil, "", false, r.Context().Err()
+			}
+			fn, closeWorker, err := modelScan(r.Context(), root, model)
+			if err != nil {
+				return nil, "", false, errPrivacyModel
+			}
+			defer closeWorker()
+			scan = fn
+		}
+	}
+	return prepareModelRequest(raw, mask, r.Header.Get("Session_id"), scan)
 }
 
 func (g *modelGateway) reserve(session string, bound bool, tried map[string]bool) (routeAccount, bool) {

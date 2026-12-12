@@ -439,7 +439,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 - (void)settingAction:(NSButton *)sender {
     NSString *operation = [[sender.identifier copy] autorelease];
     // 勾选结果以落盘后收到的模型为准。
-    if ([operation hasPrefix:@"gateway-account:"] || [@[@"gateway-toggle",@"gateway-mask",@"balance"] containsObject:operation])
+    if ([operation hasPrefix:@"privacy-"] || [operation hasPrefix:@"gateway-account:"] || [@[@"gateway-toggle",@"gateway-mask",@"balance"] containsObject:operation])
         sender.state = sender.state == NSControlStateValueOn ? NSControlStateValueOff : NSControlStateValueOn;
     quotaMenuAction((char *)operation.UTF8String);
 }
@@ -455,7 +455,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     CGFloat row = 3;
     for (NSDictionary *entry in entries) {
         NSString *op = entry[@"action"];
-        BOOL toggle = [op hasPrefix:@"gateway-account:"] || [@[@"gateway-toggle",@"gateway-mask",@"balance"] containsObject:op ?: @""];
+        BOOL toggle = [op hasPrefix:@"privacy-"] || [op hasPrefix:@"gateway-account:"] || [@[@"gateway-toggle",@"gateway-mask",@"balance"] containsObject:op ?: @""];
         if (!op) {
             label(card, entry[@"title"], NSMakeRect(10,row+6,width-20,18), [NSFont systemFontOfSize:12], NSColor.secondaryLabelColor);
         } else {
@@ -466,7 +466,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             } else {
                 control = [NSButton buttonWithTitle:entry[@"title"] target:self action:@selector(settingAction:)];
                 control.bordered = NO;
-                NSDictionary *symbols = @{@"gateway-words":@"text.badge.checkmark", @"gateway-desktop":@"desktopcomputer",
+                NSDictionary *symbols = @{@"gateway-desktop":@"desktopcomputer",
                     @"gateway-profile":@"terminal", @"sync":@"arrow.triangle.2.circlepath"};
                 control.image = [NSImage imageWithSystemSymbolName:symbols[op] ?: @"chevron.right" accessibilityDescription:nil];
                 control.imagePosition = NSImageLeading;
@@ -496,7 +496,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             for (NSDictionary *child in entry[@"children"]) {
                 NSString *op = child[@"action"];
                 if (child[@"children"]) accounts = child[@"children"];
-                else if ([op isEqual:@"gateway-mask"] || [op isEqual:@"gateway-words"]) [privacy addObject:child];
+                else if ([op isEqual:@"gateway-mask"] || [op hasPrefix:@"privacy-"]) [privacy addObject:child];
                 else if ([op isEqual:@"gateway-desktop"] || [op isEqual:@"gateway-profile"]) [clients addObject:child];
                 else if (!child[@"separator"]) [gateway addObject:child];
             }

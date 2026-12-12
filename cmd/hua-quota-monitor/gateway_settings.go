@@ -20,15 +20,17 @@ import (
 )
 
 type gatewaySettings struct {
+	Model     string   `json:"privacy_model,omitempty"`
 	Automatic bool     `json:"automatic_mask"`
 	Enabled   bool     `json:"enabled"`
 	Accounts  []string `json:"accounts"`
 }
 
 type gatewayService struct {
-	settings gatewaySettings
-	server   *http.Server
-	problem  error
+	installing bool
+	settings   gatewaySettings
+	server     *http.Server
+	problem    error
 }
 
 func (c *menuController) gatewayFile(name string) string {
@@ -109,7 +111,11 @@ func (c *menuController) listenGateway() error {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = 2 * time.Minute
 	g := &modelGateway{key: key, host: gatewayAddress, upstream: "https://chatgpt.com/backend-api/codex/responses",
-		automatic: func() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.gateway.settings.Automatic }, wordFile: c.gatewayFile("gateway-words.txt"), accounts: c.gatewayAccounts, slots: make(chan struct{}, 8),
+		modelSlot: make(chan struct{}, 1), modelConfig: func() (string, string) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			return c.gateway.settings.Model, c.store.root
+		}, automatic: func() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.gateway.settings.Automatic }, wordFile: c.gatewayFile("gateway-words.txt"), accounts: c.gatewayAccounts, slots: make(chan struct{}, 8),
 		client:   &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		sessions: make(map[string]gatewayRoute), cooldown: make(map[string]time.Time), load: make(map[string]int)}
 	server := &http.Server{Handler: g, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10}
@@ -173,7 +179,10 @@ func (c *menuController) gatewayMenu() menuEntry {
 		accounts = append(accounts, line("请先添加账号"))
 	}
 	items := []menuEntry{{Title: "启用本地网关", Action: "gateway-toggle", Checked: c.gateway.server != nil}, {Title: "参与分配的账号", Children: accounts},
-		{Title: "自动识别密钥和邮箱", Action: "gateway-mask", Checked: c.gateway.settings.Automatic}, action("编辑脱敏词表…", "gateway-words"), divider(), action("接入 Codex 桌面端…", "gateway-desktop"), action("安装 CLI 配置方案…", "gateway-profile")}
+		{Title: "自动识别密钥和邮箱", Action: "gateway-mask", Checked: c.gateway.settings.Automatic}, {Title: "AstrLink Guard", Action: "privacy-astrlink", Checked: c.gateway.settings.Model == "astrlink"}, {Title: "OpenAI Privacy Filter", Action: "privacy-privacy-filter", Checked: c.gateway.settings.Model == "privacy-filter"}, divider(), action("接入 Codex 桌面端…", "gateway-desktop"), action("安装 CLI 配置方案…", "gateway-profile")}
+	if c.gateway.installing {
+		items = append(items, line("正在准备隐私模型…"))
+	}
 	state := "未开启"
 	if c.gateway.server != nil {
 		state = "运行中"
@@ -189,11 +198,6 @@ func (c *menuController) gatewayAction(op string, p profile) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch op {
-	case "gateway-words":
-		if _, err := c.ensureGatewayFiles(); err != nil {
-			return err
-		}
-		return exec.Command("/usr/bin/open", "-e", c.gatewayFile("gateway-words.txt")).Run()
 	case "gateway-profile", "gateway-desktop":
 		if _, err := c.ensureGatewayFiles(); err != nil {
 			return err
@@ -203,7 +207,7 @@ func (c *menuController) gatewayAction(op string, p profile) error {
 			dir = filepath.Dir(c.store.canonical)
 		}
 		if op == "gateway-desktop" {
-			binary, err := findCLI()
+			binary, err := desktopCLI()
 			if err != nil {
 				return err
 			}
@@ -246,6 +250,16 @@ func (c *menuController) gatewayAction(op string, p profile) error {
 				return err
 			}
 		}
+	case "privacy-astrlink", "privacy-privacy-filter":
+		if c.gateway.installing {
+			return errors.New("模型正在准备中")
+		}
+		name := strings.TrimPrefix(op, "privacy-")
+		if next.Model == name {
+			next.Model = ""
+		} else {
+			next.Model = name
+		}
 	case "gateway-mask":
 		next.Automatic = !next.Automatic
 	case "gateway-account":
@@ -272,6 +286,20 @@ func (c *menuController) gatewayAction(op string, p profile) error {
 		return err
 	}
 	c.gateway.settings = next
+	if strings.HasPrefix(op, "privacy-") && next.Model != "" {
+		name := next.Model
+		c.gateway.installing = true
+		go func() {
+			err := exec.Command("/usr/bin/python3", "-I", "-c", privacyHelper, "install", name, c.gatewayFile(filepath.Join("privacy", name))).Run()
+			c.mu.Lock()
+			c.gateway.installing = false
+			c.renderLocked()
+			c.mu.Unlock()
+			if err != nil {
+				displayMessage("隐私模型准备失败", "检查网络和可用空间。AstrLink Guard 需要 uv。可取消选择后重新点选以重试。")
+			}
+		}()
+	}
 	if !next.Enabled && c.gateway.server != nil {
 		c.gateway.server.Close()
 		c.gateway.server = nil

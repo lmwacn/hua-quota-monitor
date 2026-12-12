@@ -281,3 +281,37 @@ func TestAutomaticMaskWithoutWordList(t *testing.T) {
 		enabled = false
 	}
 }
+
+func TestGatewayLocalPrivacyModels(t *testing.T) {
+	root := os.Getenv("TIDE_TEST_MODEL_ROOT")
+	if root == "" {
+		t.Skip("set TIDE_TEST_MODEL_ROOT to verify installed weights")
+	}
+	for _, name := range []string{"astrlink", "privacy-filter"} {
+		t.Run(name, func(t *testing.T) {
+			var received string
+			g := testGateway(t, func(w http.ResponseWriter, r *http.Request) {
+				var doc struct{ Input string }
+				if err := json.NewDecoder(r.Body).Decode(&doc); err != nil {
+					t.Error(err)
+				}
+				received = doc.Input
+			})
+			g.modelConfig = func() (string, string) { return name, root }
+			g.modelSlot = make(chan struct{}, 1)
+			got := callGateway(g, `{"input":"Please call Alice Johnson at alice@example.org tomorrow."}`, nil)
+			if got.Code != 200 || received != "Please call [REDACTED] at [REDACTED] tomorrow." {
+				t.Fatalf("模型请求未按预期脱敏: %d %q", got.Code, received)
+			}
+		})
+	}
+}
+func TestGatewayModelFailureBlocksForwarding(t *testing.T) {
+	g := testGateway(t, func(http.ResponseWriter, *http.Request) { t.Error("模型不可用时仍转发") })
+	root := t.TempDir()
+	g.modelConfig = func() (string, string) { return "astrlink", root }
+	g.modelSlot = make(chan struct{}, 1)
+	if got := callGateway(g, `{"input":"test"}`, nil); got.Code != 503 {
+		t.Fatalf("HTTP %d", got.Code)
+	}
+}

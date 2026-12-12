@@ -27,7 +27,9 @@ func (m automaticMask) Replace(text string) string {
 	return text
 }
 
-func prepareModelRequest(raw []byte, words textMask, session string) ([]byte, string, bool, error) {
+type privacyScan func(string) (string, error)
+
+func prepareModelRequest(raw []byte, words textMask, session string, detectors ...privacyScan) ([]byte, string, bool, error) {
 	var doc map[string]any
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
@@ -47,14 +49,18 @@ func prepareModelRequest(raw []byte, words textMask, session string) ([]byte, st
 	}
 	doc["store"] = false
 	bound := false
-	if _, err := scrubValue(doc, "", words, &bound, 0); err != nil {
+	var scan privacyScan
+	if len(detectors) > 0 {
+		scan = detectors[0]
+	}
+	if _, err := scrubValue(doc, "", words, &bound, 0, scan, false); err != nil {
 		return nil, "", false, err
 	}
 	body, err := json.Marshal(doc)
 	return body, session, bound, err
 }
 
-func scrubValue(v any, key string, words textMask, bound *bool, depth int) (any, error) {
+func scrubValue(v any, key string, words textMask, bound *bool, depth int, scan privacyScan, embedded bool) (any, error) {
 	if depth > 128 {
 		return nil, errors.New("请求结构过深")
 	}
@@ -64,14 +70,14 @@ func scrubValue(v any, key string, words textMask, bound *bool, depth int) (any,
 		if kind == "item_reference" {
 			*bound = true
 		}
-		if words != nil && (kind == "input_image" || kind == "input_file" || kind == "input_audio") {
+		if (words != nil || scan != nil) && (kind == "input_image" || kind == "input_file" || kind == "input_audio") {
 			return nil, errors.New("脱敏已开启，附件内容无法检查，请改发文本")
 		}
 		for k, item := range val {
 			if words != nil && words.Replace(k) != k {
 				return nil, errors.New("字段名命中脱敏词，请在本机改名后重试")
 			}
-			next, err := scrubValue(item, k, words, bound, depth+1)
+			next, err := scrubValue(item, k, words, bound, depth+1, scan, embedded)
 			if err != nil {
 				return nil, err
 			}
@@ -79,7 +85,7 @@ func scrubValue(v any, key string, words textMask, bound *bool, depth int) (any,
 		}
 	case []any:
 		for i, item := range val {
-			next, err := scrubValue(item, key, words, bound, depth+1)
+			next, err := scrubValue(item, key, words, bound, depth+1, scan, embedded)
 			if err != nil {
 				return nil, err
 			}
@@ -92,7 +98,7 @@ func scrubValue(v any, key string, words textMask, bound *bool, depth int) (any,
 				*bound = true
 			}
 		}
-		if words == nil {
+		if words == nil && scan == nil {
 			return val, nil
 		}
 		if key == "arguments" || key == "output" || key == "text" {
@@ -106,7 +112,7 @@ func scrubValue(v any, key string, words textMask, bound *bool, depth int) (any,
 					if err != nil {
 						return nil, err
 					}
-					result, err := scrubValue(nested, "", words, bound, depth+1)
+					result, err := scrubValue(nested, "", words, bound, depth+1, scan, true)
 					if err != nil {
 						return nil, err
 					}
@@ -118,10 +124,28 @@ func scrubValue(v any, key string, words textMask, bound *bool, depth int) (any,
 					if !bytes.Equal(before, after) {
 						return string(after), nil
 					}
+					if scan != nil {
+						return val, nil
+					}
 				}
 			}
 		}
-		next := words.Replace(val)
+		next := val
+		if words != nil {
+			next = words.Replace(val)
+		}
+		scanValue := embedded
+		switch key {
+		case "text", "input", "instructions", "output", "arguments", "description", "content", "summary":
+			scanValue = true
+		}
+		if scan != nil && scanValue {
+			redacted, err := scan(next)
+			if err != nil {
+				return nil, errPrivacyModel
+			}
+			next = redacted
+		}
 		if next != val {
 			switch key {
 			case "model", "type", "name", "id", "call_id", "role", "previous_response_id", "encrypted_content", "file_id":

@@ -14,13 +14,23 @@ import (
 	"time"
 )
 
+func desktopCLI() (string, error) {
+	for _, bundle := range []string{"/Applications/ChatGPT.app", "/Applications/Codex.app"} {
+		path := filepath.Join(bundle, "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
+		if binary, err := exec.LookPath(path); err == nil {
+			return binary, nil
+		}
+	}
+	return findCLI()
+}
+
 // 由 Codex 负责解析、校验和原子更新 TOML，并通过配置版本避免覆盖同时发生的编辑。
 func registerGatewayProvider(binary, home, key string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "app-server")
 	cmd.Dir = home
-	cmd.Env = append(os.Environ(), "CODEX_HOME="+home)
+	cmd.Env = append(os.Environ(), "CODEX_HOME="+home, "PATH="+filepath.Dir(binary)+":/opt/homebrew/bin:/usr/local/bin:"+os.Getenv("PATH"))
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -59,7 +69,13 @@ func registerGatewayProvider(binary, home, key string) error {
 			}
 			return nil
 		}
-		return errors.New("Codex 配置服务连接中断")
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := lines.Err(); err != nil {
+			return err
+		}
+		return errors.New("Codex 配置服务在回复前退出，请检查桌面端安装和配置")
 	}
 	if err := call("initialize", object{"clientInfo": object{"name": "tide", "version": "1.0"}}, nil); err != nil {
 		return err
