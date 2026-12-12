@@ -15,6 +15,19 @@ import (
 
 type textMask interface{ Replace(string) string }
 
+type observedMask struct {
+	mask  textMask
+	trace *routeEntry
+}
+
+func (m observedMask) Replace(text string) string {
+	result := m.mask.Replace(text)
+	if result != text {
+		m.trace.Privacy = "已替换"
+	}
+	return result
+}
+
 type automaticMask struct{ custom *strings.Replacer }
 
 var credentialPattern = regexp.MustCompile(`(?i)-----BEGIN ([A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?-----END ([A-Z0-9 ]+ )?PRIVATE KEY-----|\b(sk-[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{20,}|github_pat_[a-z0-9_]{20,}|xox[baprs]-[a-z0-9-]{16,})|\bBearer[ \t]+[a-z0-9._~+/=-]{12,}|[a-z0-9.!#$%&'*+/=?^_{}|~-]+@[a-z0-9-]+(\.[a-z0-9-]+)+`)

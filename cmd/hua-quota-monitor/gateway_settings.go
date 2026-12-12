@@ -21,6 +21,7 @@ import (
 )
 
 type gatewaySettings struct {
+	RoundRobin   bool           `json:"round_robin,omitempty"`
 	DisplayOrder []string       `json:"display_order,omitempty"`
 	Weighted     bool           `json:"weighted,omitempty"`
 	Weights      map[string]int `json:"weights,omitempty"`
@@ -31,11 +32,13 @@ type gatewaySettings struct {
 }
 
 type gatewayService struct {
+	daily      dailyRoutes
 	routes     []routeEntry
 	installing bool
 	settings   gatewaySettings
 	server     *http.Server
 	problem    error
+	loadErr    error
 }
 
 func (c *menuController) gatewayFile(name string) string {
@@ -92,10 +95,20 @@ func (c *menuController) loadGateway() {
 	if errors.Is(err, os.ErrNotExist) {
 		return
 	}
+	var settings *gatewaySettings
 	if err == nil {
-		err = json.Unmarshal(raw, &c.gateway.settings)
+		err = json.Unmarshal(raw, &settings)
+		if err == nil && settings == nil {
+			err = errors.New("配置为空")
+		}
 	}
-	if err == nil && c.gateway.settings.Enabled {
+	if err != nil {
+		c.gateway.loadErr = fmt.Errorf("无法读取 gateway.json，请修复后重启 Tide：%w", err)
+		c.gateway.problem = c.gateway.loadErr
+		return
+	}
+	c.gateway.settings = *settings
+	if c.gateway.settings.Enabled {
 		err = c.listenGateway()
 	}
 	c.gateway.problem = err
@@ -144,6 +157,10 @@ func (c *menuController) listenGateway() error {
 func (c *menuController) gatewayAccounts() []routeAccount {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.gatewayAccountsLocked()
+}
+
+func (c *menuController) gatewayAccountsLocked() []routeAccount {
 	var out []routeAccount
 	for _, p := range c.profiles {
 		if p.ID == "" || p.Err != nil || !slices.Contains(c.gateway.settings.Accounts, p.ID) {
@@ -167,7 +184,7 @@ func (c *menuController) gatewayAccounts() []routeAccount {
 			}
 		}
 		if left > 0 {
-			a := routeAccount{profile: p, remaining: left}
+			a := routeAccount{profile: p, remaining: left, roundRobin: c.gateway.settings.RoundRobin}
 			if c.gateway.settings.Weighted {
 				a.weight = c.gateway.settings.weight(p.ID)
 			}
@@ -210,6 +227,9 @@ func (s gatewaySettings) weight(id string) int {
 func (c *menuController) gatewayAction(op string, p profile, argument string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.gateway.loadErr != nil {
+		return c.gateway.loadErr
+	}
 	switch op {
 	case "gateway-profile", "gateway-desktop":
 		if _, err := c.ensureGatewayFiles(); err != nil {
@@ -229,7 +249,8 @@ func (c *menuController) gatewayAction(op string, p profile, argument string) er
 					displayMessage("接入 Codex 未完成", err.Error())
 					return
 				}
-				displayMessage("Tide 已加入模型提供商", "在 Codex 桌面端选择 Tide 作为新会话的模型提供商。若列表尚未更新，请重新打开客户端。")
+				displayMessage("Tide 已加入模型提供商", "请在 Codex 桌面端为新会话选择 Tide。若列表尚未更新，请重新打开客户端。")
+				c.inspectSettings()
 			}()
 			return nil
 		}
@@ -248,6 +269,7 @@ func (c *menuController) gatewayAction(op string, p profile, argument string) er
 			}
 		}
 		displayMessage("Tide 配置方案已就绪", "启用网关后，运行 codex --profile tide 开始新会话。")
+		go c.inspectSettings()
 		return nil
 	}
 	next := c.gateway.settings
@@ -266,8 +288,9 @@ func (c *menuController) gatewayAction(op string, p profile, argument string) er
 			seen[name] = true
 		}
 		next.DisplayOrder = order
-	case "weighted":
-		next.Weighted = !next.Weighted
+	case "automatic", "weighted", "round-robin":
+		next.Weighted = op == "weighted"
+		next.RoundRobin = op == "round-robin"
 	case "weight-up", "weight-down":
 		if p.ID == "" || !slices.Contains(next.Accounts, p.ID) {
 			return errors.New("请先将账号加入路由")
@@ -284,9 +307,6 @@ func (c *menuController) gatewayAction(op string, p profile, argument string) er
 	case "gateway-toggle":
 		next.Enabled = c.gateway.server == nil
 		if next.Enabled {
-			if len(next.Accounts) == 0 {
-				return errors.New("请先在「额度」页点击账号旁的分支图标，加入本地路由")
-			}
 			if err := c.listenGateway(); err != nil {
 				return err
 			}
@@ -335,6 +355,7 @@ func (c *menuController) gatewayAction(op string, p profile, argument string) er
 			err := exec.Command("/usr/bin/python3", "-I", "-c", privacyHelper, "install", name, c.gatewayFile(filepath.Join("privacy", name))).Run()
 			c.mu.Lock()
 			c.gateway.installing = false
+			go c.inspectSettings()
 			c.renderLocked()
 			c.mu.Unlock()
 			if err != nil {
@@ -346,7 +367,9 @@ func (c *menuController) gatewayAction(op string, p profile, argument string) er
 		c.gateway.server.Close()
 		c.gateway.server = nil
 	}
-	c.gateway.problem = nil
+	if op == "gateway-toggle" {
+		c.gateway.problem = nil
+	}
 	c.renderLocked()
 	return nil
 }

@@ -24,8 +24,15 @@ func desktopCLI() (string, error) {
 	return findCLI()
 }
 
-// 由 Codex 负责解析、校验和原子更新 TOML，并通过配置版本避免覆盖同时发生的编辑。
+var errProviderMissing = errors.New("未注册 Tide 提供商")
+var errProviderConflict = errors.New("Codex 已有同名 Tide 提供商，请先核对配置")
+
 func registerGatewayProvider(binary, home, key string) error {
+	return gatewayProvider(binary, home, key, true)
+}
+
+// 由 Codex 负责解析、校验和原子更新 TOML，并通过配置版本避免覆盖同时发生的编辑。
+func gatewayProvider(binary, home, key string, register bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "app-server")
@@ -105,7 +112,10 @@ func registerGatewayProvider(binary, home, key string) error {
 			if reflect.DeepEqual(current, provider) {
 				return nil
 			}
-			return errors.New("Codex 已有同名 Tide 提供商，请先核对配置")
+			return errProviderConflict
+		}
+		if !register {
+			return errProviderMissing
 		}
 		edit := object{"keyPath": "model_providers.tide", "value": provider, "mergeStrategy": "replace"}
 		return call("config/batchWrite", object{"edits": []object{edit}, "expectedVersion": layer.Version, "filePath": layer.Name.File}, nil)

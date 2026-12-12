@@ -26,8 +26,9 @@ const gatewayBodyLimit = 16 << 20
 
 type routeAccount struct {
 	profile
-	remaining float64
-	weight    int
+	remaining  float64
+	weight     int
+	roundRobin bool
 }
 
 type gatewayRoute struct {
@@ -47,13 +48,14 @@ type modelGateway struct {
 	client                        *http.Client
 	slots                         chan struct{}
 
-	mu          sync.Mutex
-	sessions    map[string]gatewayRoute
-	cooldown    map[string]time.Time
-	load        map[string]int
-	scores      map[string]int
-	lastWeights map[string]int
-	turns       [64]sync.Mutex
+	mu             sync.Mutex
+	sessions       map[string]gatewayRoute
+	cooldown       map[string]time.Time
+	load           map[string]int
+	scores         map[string]int
+	lastWeights    map[string]int
+	lastRoundRobin string
+	turns          [64]sync.Mutex
 }
 
 func gatewayError(w http.ResponseWriter, status int, message string) {
@@ -72,11 +74,18 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	start := time.Now()
-	trace := routeEntry{ID: routeSequence.Add(1), Time: start.Format("15:04:05"), Status: "处理中"}
+	trace := routeEntry{ID: routeSequence.Add(1), Time: start.Format("15:04:05"), Status: "处理中", Strategy: "尚未分配", Privacy: "未检查"}
 	recorded := &routeWriter{ResponseWriter: w}
 	w = recorded
 	defer func() {
-		trace.Status = routeResult(recorded.status, start, r.Context().Err() != nil)
+		trace.elapsed = time.Since(start)
+		trace.Code = recorded.status
+		trace.Duration = formatRouteDuration(trace.elapsed)
+		trace.interrupted = trace.interrupted || r.Context().Err() != nil
+		trace.Status = fmt.Sprintf("HTTP %d · %s", trace.Code, trace.Duration)
+		if trace.interrupted {
+			trace.Status = "已中断 · " + trace.Duration
+		}
 		g.notifyRoute(trace)
 	}()
 	if enc := r.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
@@ -102,6 +111,7 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.notifyRoute(trace)
 	words, err := readGatewayWords(g.wordFile)
 	if err != nil {
+		trace.Privacy = "词表读取失败"
 		gatewayError(w, 503, "请检查本机脱敏词表，请求尚未发送")
 		return
 	}
@@ -112,11 +122,12 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.automatic != nil && g.automatic() {
 		mask = automaticMask{words}
 	}
-	body, session, bound, err := g.prepare(r, raw, mask)
+	body, session, bound, err := g.prepare(r, raw, mask, &trace)
 	if r.Context().Err() != nil {
 		return
 	}
 	if errors.Is(err, errPrivacyModel) {
+		trace.Privacy = "模型检查失败"
 		gatewayError(w, 503, err.Error())
 		return
 	}
@@ -132,7 +143,7 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.forward(w, r, body, session, bound, &trace)
 }
 
-func (g *modelGateway) prepare(r *http.Request, raw []byte, mask textMask) ([]byte, string, bool, error) {
+func (g *modelGateway) prepare(r *http.Request, raw []byte, mask textMask, trace *routeEntry) ([]byte, string, bool, error) {
 	var scan privacyScan
 	if g.modelConfig != nil {
 		model, root := g.modelConfig()
@@ -148,13 +159,43 @@ func (g *modelGateway) prepare(r *http.Request, raw []byte, mask textMask) ([]by
 				return nil, "", false, errPrivacyModel
 			}
 			defer closeWorker()
-			scan = fn
+			scan = func(value string) (string, error) {
+				result, err := fn(value)
+				if err == nil && result != value {
+					trace.Privacy = "已替换"
+				}
+				return result, err
+			}
 		}
 	}
-	return prepareModelRequest(raw, mask, r.Header.Get("Session_id"), scan)
+	trace.Privacy = "未开启"
+	if mask != nil || scan != nil {
+		trace.Privacy = "未命中"
+	}
+	if mask != nil {
+		mask = observedMask{mask, trace}
+	}
+	body, session, bound, err := prepareModelRequest(raw, mask, r.Header.Get("Session_id"), scan)
+	if err != nil {
+		trace.Privacy = "检查未完成"
+	}
+	return body, session, bound, err
 }
 
-func (g *modelGateway) reserve(session string, bound bool, tried map[string]bool) (routeAccount, bool) {
+func (g *modelGateway) availableCount(accounts []routeAccount) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := time.Now()
+	n := 0
+	for _, a := range accounts {
+		if !g.cooldown[a.ID].After(now) {
+			n++
+		}
+	}
+	return n
+}
+
+func (g *modelGateway) reserve(session string, bound bool, tried map[string]bool) (routeAccount, string) {
 	accounts := g.accounts()
 	now := time.Now()
 	g.mu.Lock()
@@ -182,12 +223,31 @@ func (g *modelGateway) reserve(session string, bound bool, tried map[string]bool
 		}
 	}
 	if len(eligible) == 0 {
-		return routeAccount{}, false
+		if bound {
+			return routeAccount{}, "原会话账号不可用"
+		}
+		return routeAccount{}, "无可用账号"
 	}
 	pick := eligible[0]
+	strategy := "自动分配"
 	if pick.weight == 0 {
 		g.lastWeights = nil
-	} else if pick.ID != old.account {
+	}
+	if !pick.roundRobin {
+		g.lastRoundRobin = ""
+	}
+	switch {
+	case pick.ID == old.account:
+		strategy = "沿用原会话"
+	case pick.roundRobin:
+		// 用稳定的账号标识确定轮次，避免实时负载和界面排序改变顺序。
+		sort.Slice(eligible, func(i, j int) bool { return eligible[i].ID < eligible[j].ID })
+		index := sort.Search(len(eligible), func(i int) bool { return eligible[i].ID > g.lastRoundRobin })
+		pick = eligible[index%len(eligible)]
+		g.lastRoundRobin = pick.ID
+		strategy = "轮询"
+	case pick.weight > 0:
+		strategy = "按权重"
 		// 只对新分配计权，已有会话继续使用原账号。
 		weights := make(map[string]int, len(eligible))
 		for _, a := range eligible {
@@ -208,14 +268,19 @@ func (g *modelGateway) reserve(session string, bound bool, tried map[string]bool
 		g.scores[pick.ID] -= total
 	}
 	g.load[pick.ID]++
-	return pick, true
+	return pick, strategy
 }
 
 func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []byte, session string, bound bool, trace *routeEntry) {
 	tried := map[string]bool{}
 	for r.Context().Err() == nil {
-		a, ok := g.reserve(session, bound, tried)
-		if !ok {
+		a, strategy := g.reserve(session, bound, tried)
+		if len(tried) == 0 {
+			trace.Strategy = strategy
+		} else {
+			trace.Strategy += " → " + strategy
+		}
+		if a.ID == "" {
 			if bound {
 				gatewayError(w, 409, "原会话额度账号不可用，请新建会话")
 			} else {
@@ -324,13 +389,16 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 		n, err := response.Body.Read(buf)
 		if n > 0 {
 			if _, e := w.Write(buf[:n]); e != nil {
+				trace.interrupted = true
 				break
 			}
 			if e := stream.Flush(); e != nil {
+				trace.interrupted = true
 				break
 			}
 		}
 		if err != nil {
+			trace.interrupted = err != io.EOF
 			break
 		}
 	}

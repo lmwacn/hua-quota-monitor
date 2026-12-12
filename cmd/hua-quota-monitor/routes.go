@@ -16,11 +16,17 @@ const routeLimit = 100
 var routeSequence atomic.Uint64
 
 type routeEntry struct {
-	ID       uint64   `json:"id"`
-	Time     string   `json:"time"`
-	Model    string   `json:"model"`
-	Accounts []string `json:"accounts,omitempty"`
-	Status   string   `json:"status"`
+	Strategy    string `json:"strategy"`
+	Privacy     string `json:"privacy"`
+	Code        int    `json:"code"`
+	Duration    string `json:"duration"`
+	elapsed     time.Duration
+	interrupted bool
+	ID          uint64   `json:"id"`
+	Time        string   `json:"time"`
+	Model       string   `json:"model"`
+	Accounts    []string `json:"accounts,omitempty"`
+	Status      string   `json:"status"`
 }
 
 func routeMenu(rows []routeEntry) menuEntry {
@@ -43,6 +49,9 @@ func routeMenu(rows []routeEntry) menuEntry {
 func (c *menuController) publishRoute(entry routeEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if entry.Duration != "" {
+		c.gateway.daily.record(c.store.root, time.Now(), entry)
+	}
 	rows := c.gateway.routes
 	i, exists := slices.BinarySearchFunc(rows, entry.ID, func(row routeEntry, id uint64) int {
 		if row.ID > id {
@@ -54,6 +63,9 @@ func (c *menuController) publishRoute(entry routeEntry) {
 		return 0
 	})
 	if i >= routeLimit {
+		if entry.Duration != "" {
+			c.renderLocked()
+		}
 		return
 	}
 	entry.Accounts = slices.Clone(entry.Accounts)
@@ -81,14 +93,6 @@ func (g *modelGateway) notifyRoute(entry routeEntry) {
 	if g.publish != nil {
 		g.publish(entry)
 	}
-}
-
-func routeResult(code int, start time.Time, canceled bool) string {
-	elapsed := time.Since(start).Round(time.Millisecond)
-	if canceled {
-		return fmt.Sprintf("已中断 · %v", elapsed)
-	}
-	return fmt.Sprintf("HTTP %d · %v", code, elapsed)
 }
 
 func routeModel(name string) string {

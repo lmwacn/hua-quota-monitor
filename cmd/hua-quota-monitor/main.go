@@ -48,6 +48,12 @@ type menuModel struct {
 }
 
 type menuController struct {
+	preferences  preferences
+	inspecting   bool
+	inspectAgain bool
+	notice       string
+	noticeTimer  *time.Timer
+
 	store    accountStore
 	quota    quotaClient
 	services menuServices
@@ -684,6 +690,62 @@ func (c *menuController) startLogin(label, target string, temporary bool) {
 	}()
 }
 
+func (c *menuController) feedback(message string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.noticeTimer != nil {
+		c.noticeTimer.Stop()
+	}
+	c.notice = message
+	c.renderLocked()
+	var timer *time.Timer
+	timer = time.AfterFunc(4*time.Second, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.noticeTimer == timer {
+			c.notice = ""
+			c.noticeTimer = nil
+			c.renderLocked()
+		}
+	})
+	c.noticeTimer = timer
+}
+
+func (c *menuController) checkForUpdate(version string) {
+	c.feedback("正在检查更新…")
+	message, err := checkRelease(version)
+	if err != nil {
+		c.feedback("检查更新失败：" + err.Error())
+		return
+	}
+	c.feedback(message)
+}
+
+func (c *menuController) inspectSettings() {
+	c.mu.Lock()
+	if c.inspecting {
+		c.inspectAgain = true
+		c.mu.Unlock()
+		return
+	}
+	c.inspecting = true
+	for {
+		model := c.gateway.settings.Model
+		c.mu.Unlock()
+		prefs := inspectPreferences(c.store, model)
+		c.mu.Lock()
+		if c.inspectAgain || c.gateway.settings.Model != model {
+			c.inspectAgain = false
+			continue
+		}
+		c.preferences = prefs
+		c.inspecting = false
+		c.renderLocked()
+		c.mu.Unlock()
+		return
+	}
+}
+
 //export quotaMenuAction
 func quotaMenuAction(value *C.char) {
 	c := controller
@@ -692,6 +754,10 @@ func quotaMenuAction(value *C.char) {
 	}
 	operation, name, _ := strings.Cut(C.GoString(value), ":")
 	var argument string
+	if operation == "check-release" {
+		go c.checkForUpdate(name)
+		return
+	}
 	if operation == "reorder" {
 		argument, name = name, ""
 	}
@@ -708,6 +774,15 @@ func quotaMenuAction(value *C.char) {
 		return
 	}
 	switch operation {
+	case "inspect-settings":
+		go c.inspectSettings()
+	case "startup-on", "startup-off":
+		go func() {
+			if err := setStartup(operation == "startup-on"); err != nil {
+				displayMessage("登录启动设置失败", err.Error())
+			}
+			c.inspectSettings()
+		}()
 	case "quit":
 		c.mu.Lock()
 		done := c.loginDone
@@ -723,7 +798,7 @@ func quotaMenuAction(value *C.char) {
 				C.quit_menu()
 			}()
 		}
-	case "reorder", "weight-up", "weight-down", "weighted", "gateway-mask", "gateway-toggle", "privacy-off", "privacy-astrlink", "privacy-privacy-filter", "gateway-account", "gateway-profile", "gateway-desktop":
+	case "automatic", "round-robin", "reorder", "weight-up", "weight-down", "weighted", "gateway-mask", "gateway-toggle", "privacy-off", "privacy-astrlink", "privacy-privacy-filter", "gateway-account", "gateway-profile", "gateway-desktop":
 		if err := c.gatewayAction(operation, item, argument); err != nil {
 			displayMessage("本地网关", err.Error())
 		}

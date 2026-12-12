@@ -44,6 +44,16 @@ type panelAccount struct {
 }
 
 type panelModel struct {
+	GatewayError  string      `json:"gateway_error,omitempty"`
+	Address       string      `json:"address"`
+	Available     int         `json:"available"`
+	Participating int         `json:"participating"`
+	RoundRobin    bool        `json:"round_robin"`
+	Stats         routeStats  `json:"stats"`
+	Preferences   preferences `json:"preferences"`
+	Notice        string      `json:"notice,omitempty"`
+	Installing    bool        `json:"installing"`
+
 	GatewayRunning bool           `json:"gateway_running"`
 	Weighted       bool           `json:"weighted"`
 	Routes         []routeEntry   `json:"routes,omitempty"`
@@ -168,11 +178,21 @@ func nextResetCardExpiry(reset object, now time.Time) time.Time {
 
 func (c *menuController) panelModelLocked(selected string, additions, settings []menuEntry) panelModel {
 	panel := panelModel{
+		Stats: c.routeStatsLocked(), Preferences: c.preferences, Notice: c.notice, Installing: c.gateway.installing,
+		Address: "http://" + gatewayAddress + "/v1", RoundRobin: c.gateway.settings.RoundRobin,
 		Weighted:       c.gateway.settings.Weighted,
 		GatewayRunning: c.gateway.server != nil,
 		Routes:         c.gateway.routes, SwitchMessage: c.switchMessage(),
 		AccountBusy: c.mutating || c.loginCancel != nil, Updating: c.refreshing || c.mutating, HasError: c.refreshError != nil,
 		Additions: additions, Settings: settings, Accounts: make([]panelAccount, 0, len(c.profiles)),
+	}
+	if c.gateway.problem != nil {
+		panel.GatewayError = c.gateway.problem.Error()
+	}
+	if c.gateway.server != nil {
+		if gateway, ok := c.gateway.server.Handler.(*modelGateway); ok {
+			panel.Available = gateway.availableCount(c.gatewayAccountsLocked())
+		}
 	}
 	var newest time.Time
 	for _, item := range c.profiles {
@@ -189,6 +209,7 @@ func (c *menuController) panelModelLocked(selected string, additions, settings [
 			enabled := slices.Contains(c.gateway.settings.Accounts, item.ID)
 			account.RouteEnabled = &enabled
 			if enabled {
+				panel.Participating++
 				account.Weight = c.gateway.settings.weight(item.ID)
 			}
 		}
