@@ -191,6 +191,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     BOOL _trackingMenu;
     BOOL _settingsPage;
     CGFloat _quotaOffset;
+    CGFloat _settingsOffset;
     NSString *_switchTarget;
     NSPopover *_switchPopover;
 }
@@ -222,7 +223,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 }
 
 - (void)updateModel:(NSDictionary *)model {
-    BOOL settingsChanged = ![_model[@"panel"][@"settings"] isEqual:model[@"panel"][@"settings"]];
+    BOOL settingsChanged = [_model[@"panel"][@"updating"] boolValue] != [model[@"panel"][@"updating"] boolValue] || ![_model[@"panel"][@"settings"] isEqual:model[@"panel"][@"settings"]];
     if (_model != model) {
         NSString *oldTop = [self.accounts firstObject][@"name"];
         NSString *newTop = [model[@"panel"][@"accounts"] firstObject][@"name"];
@@ -315,6 +316,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     [self stopOutsideMonitoring];
     _scroll = nil;
     _settingsPage = NO;
+    _settingsOffset = 0;
     [self cancelSwitch:nil];
 }
 
@@ -348,20 +350,36 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     return _model[@"panel"][@"accounts"] ?: @[];
 }
 
-- (void)manage:(NSButton *)sender {
+- (void)selectPage:(NSSegmentedControl *)sender {
+    BOOL settings = sender.selectedSegment == 1;
+    if (settings == _settingsPage) return;
     [self cancelSwitch:nil];
-    _quotaOffset = _scroll.contentView.bounds.origin.y;
-    _settingsPage = YES;
-    _scroll = nil;
-    [self rebuild];
+    if (_settingsPage) _settingsOffset = _scroll.contentView.bounds.origin.y;
+    else _quotaOffset = _scroll.contentView.bounds.origin.y;
+    _settingsPage = settings;
+    [self rebuildAtOffset:settings ? _settingsOffset : _quotaOffset];
+    if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        _scroll.alphaValue = 0;
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+            context.duration = 0.16;
+            _scroll.animator.alphaValue = 1;
+        } completionHandler:nil];
+    }
 }
 
-- (void)backToQuota:(id)sender {
-    _settingsPage = NO;
-    _scroll = nil;
-    [self rebuild];
-    [_scroll.contentView scrollToPoint:NSMakePoint(0, MIN(_quotaOffset, MAX(0, NSHeight(_scroll.documentView.frame) - NSHeight(_scroll.contentView.bounds))))];
-    [_scroll reflectScrolledClipView:_scroll.contentView];
+- (void)addNavigationTo:(NSView *)content {
+    label(content, @"Tide", NSMakeRect(PanelInset + 3, 10, 56, 21),
+          [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold], NSColor.labelColor);
+    NSSegmentedControl *tabs = [NSSegmentedControl segmentedControlWithLabels:@[@"额度", @"设置"]
+        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(selectPage:)];
+    tabs.segmentStyle = NSSegmentStyleRounded;
+    tabs.frame = NSMakeRect((PanelWidth - 150)/2, 7, 150, 26);
+    tabs.selectedSegment = _settingsPage ? 1 : 0;
+    tabs.accessibilityLabel = @"Tide 页面";
+    [content addSubview:tabs];
+    NSButton *reload = toolbar_button(content, @"arrow.clockwise", @"刷新所有账号", PanelWidth - 39,
+                                      self, @selector(refresh:));
+    reload.enabled = ![_model[@"panel"][@"updating"] boolValue];
 }
 
 - (void)settingAction:(NSButton *)sender {
@@ -435,8 +453,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     [document setFrameSize:NSMakeSize(width,y)];
     CGFloat height = MIN(AccountsHeightLimit,y);
     QuotaPanelView *content = panel_view(NSMakeRect(0,0,PanelWidth,AccountsTop+height+6));
-    toolbar_button(content,@"chevron.left",@"返回额度",PanelInset,self,@selector(backToQuota:));
-    label(content,@"设置",NSMakeRect(PanelInset+32,10,180,21),[NSFont systemFontOfSize:14 weight:NSFontWeightSemibold],NSColor.labelColor);
+    [self addNavigationTo:content];
     _scroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(PanelInset,AccountsTop,width,height)] autorelease];
     _scroll.drawsBackground = NO;
     _scroll.hasVerticalScroller = YES;
@@ -569,7 +586,10 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 }
 
 - (void)rebuild {
-    CGFloat offset = _scroll.contentView.bounds.origin.y;
+    [self rebuildAtOffset:_scroll.contentView.bounds.origin.y];
+}
+
+- (void)rebuildAtOffset:(CGFloat)offset {
     NSView *content = _settingsPage ? [self makeSettings] : [self makeContent];
     _popover.contentViewController.view = content;
     _popover.contentSize = content.frame.size;
@@ -749,12 +769,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     CGFloat displayHeight = MIN(y, AccountsHeightLimit);
     CGFloat footerY = AccountsTop + displayHeight;
     QuotaPanelView *content = panel_view(NSMakeRect(0, 0, panelWidth, footerY + 34));
-    label(content, @"Tide", NSMakeRect(PanelInset + 3, 10, 160, 21),
-          [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold], NSColor.labelColor);
-    NSButton *reload = toolbar_button(content, @"arrow.clockwise", @"刷新所有账号", panelWidth - 67,
-                                      self, @selector(refresh:));
-    reload.enabled = ![panel[@"updating"] boolValue];
-    toolbar_button(content, @"gearshape", @"设置", panelWidth - 39, self, @selector(manage:));
+    [self addNavigationTo:content];
     _scroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(PanelInset, AccountsTop, width, displayHeight)] autorelease];
     _scroll.drawsBackground = NO;
     _scroll.hasVerticalScroller = y > displayHeight;
