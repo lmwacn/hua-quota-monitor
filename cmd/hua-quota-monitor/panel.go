@@ -44,15 +44,16 @@ type panelAccount struct {
 }
 
 type panelModel struct {
-	GatewayError  string      `json:"gateway_error,omitempty"`
-	Address       string      `json:"address"`
-	Available     int         `json:"available"`
-	Participating int         `json:"participating"`
-	RoundRobin    bool        `json:"round_robin"`
-	Stats         routeStats  `json:"stats"`
-	Preferences   preferences `json:"preferences"`
-	Notice        string      `json:"notice,omitempty"`
-	Installing    bool        `json:"installing"`
+	Takeover      connectionState `json:"takeover"`
+	GatewayError  string          `json:"gateway_error,omitempty"`
+	Address       string          `json:"address"`
+	Available     int             `json:"available"`
+	Participating int             `json:"participating"`
+	RoundRobin    bool            `json:"round_robin"`
+	Stats         routeStats      `json:"stats"`
+	Preferences   preferences     `json:"preferences"`
+	Notice        string          `json:"notice,omitempty"`
+	Installing    bool            `json:"installing"`
 
 	GatewayRunning bool           `json:"gateway_running"`
 	Weighted       bool           `json:"weighted"`
@@ -178,7 +179,7 @@ func nextResetCardExpiry(reset object, now time.Time) time.Time {
 
 func (c *menuController) panelModelLocked(selected string, additions, settings []menuEntry) panelModel {
 	panel := panelModel{
-		Stats: c.routeStatsLocked(), Preferences: c.preferences, Notice: c.notice, Installing: c.gateway.installing,
+		Takeover: c.takeover, Stats: c.routeStatsLocked(), Preferences: c.preferences, Notice: c.notice, Installing: c.gateway.installing,
 		Address: "http://" + gatewayAddress + "/v1", RoundRobin: c.gateway.settings.RoundRobin,
 		Weighted:       c.gateway.settings.Weighted,
 		GatewayRunning: c.gateway.server != nil,

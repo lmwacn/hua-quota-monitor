@@ -136,17 +136,26 @@ func TestGatewayNestedJSON(t *testing.T) {
 
 // 用独立 CODEX_HOME 和模拟模型验证本机安装的 Codex 客户端。普通 CI 不依赖 Codex。
 func TestGatewayCodexClient(t *testing.T) {
+	t.Run("profile", func(t *testing.T) { testCodexClient(t, false) })
+	t.Run("default", func(t *testing.T) { testCodexClient(t, true) })
+}
+func testCodexClient(t *testing.T, managed bool) {
 	binary := os.Getenv("TIDE_TEST_CODEX")
 	if binary == "" {
 		t.Skip("set TIDE_TEST_CODEX to run the Codex integration")
 	}
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", dir)
+	t.Setenv("CODEX_HOME", dir)
 	var mu sync.Mutex
-	passed := false
+	passed, verified := false, false
 	g := testGateway(t, func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
-		passed = bytes.Contains(body, []byte("[REDACTED]")) && !bytes.Contains(body, []byte("内部项目")) && r.Header.Get("Authorization") == "Bearer fake-alpha"
+		passed = r.Header.Get("X-Tide-Source") == "" && bytes.Contains(body, []byte("[REDACTED]")) && !bytes.Contains(body, []byte("内部项目")) && r.Header.Get("Authorization") == "Bearer fake-alpha"
 		mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		item := map[string]any{"type": "message", "id": "msg_demo", "role": "assistant", "content": []map[string]string{{"type": "output_text", "text": "TIDE_OK"}}}
@@ -159,6 +168,7 @@ func TestGatewayCodexClient(t *testing.T) {
 			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev["type"], data)
 		}
 	})
+	g.verified = func() { mu.Lock(); verified = true; mu.Unlock() }
 	front := httptest.NewUnstartedServer(g)
 	g.host = front.Listener.Addr().String()
 	front.Start()
@@ -173,14 +183,33 @@ func TestGatewayCodexClient(t *testing.T) {
 	before, _ := os.ReadFile(filepath.Join(dir, "auth.json"))
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, "exec", "--ephemeral", "--skip-git-repo-check", "--profile", "tide", "--model", "gpt-5.4", "--sandbox", "read-only", "内部项目")
+	args := []string{"exec", "--ephemeral", "--skip-git-repo-check", "--model", "gpt-5.4", "--sandbox", "read-only"}
+	if managed {
+		file := filepath.Join(dir, "config.toml")
+		if err := os.WriteFile(file, []byte("# demo\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := takeoverConfig(binary, dir, key, "enable"); !ok || err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(file)
+		if err != nil || !bytes.Contains(raw, []byte(gatewayAddress)) {
+			t.Fatal("未找到接管地址")
+		}
+		if err := os.WriteFile(file, bytes.ReplaceAll(raw, []byte(gatewayAddress), []byte(g.host)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		args = append(args, "--profile", "tide")
+	}
+	cmd := exec.CommandContext(ctx, binary, append(args, "内部项目")...)
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "CODEX_HOME=" + dir, "HTTP_PROXY=http://127.0.0.1:1", "HTTPS_PROXY=http://127.0.0.1:1", "NO_PROXY=127.0.0.1,localhost"}
 	out, err := cmd.CombinedOutput()
 	after, _ := os.ReadFile(filepath.Join(dir, "auth.json"))
 	mu.Lock()
 	defer mu.Unlock()
-	if err != nil || !passed || !bytes.Equal(before, after) || !bytes.Contains(out, []byte("TIDE_OK")) {
+	if err != nil || !passed || verified != managed || !bytes.Equal(before, after) || !bytes.Contains(out, []byte("TIDE_OK")) {
 		t.Fatalf("真实 CLI 流程失败：%v，模型收到脱敏请求 %v\n%s", err, passed, out)
 	}
 }

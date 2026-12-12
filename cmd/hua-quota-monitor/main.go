@@ -48,6 +48,7 @@ type menuModel struct {
 }
 
 type menuController struct {
+	takeover     connectionState
 	preferences  preferences
 	inspecting   bool
 	inspectAgain bool
@@ -152,6 +153,7 @@ func run() error {
 		displayMessage("无法添加当前账号", bootstrapErr.Error())
 	}
 	controller.loadGateway()
+	go controller.changeConnection("inspect")
 	go controller.poll(max(60*time.Second, *interval))
 	icon := C.CBytes(assets.MenubarIcon)
 	defer C.free(icon)
@@ -783,22 +785,22 @@ func quotaMenuAction(value *C.char) {
 			}
 			c.inspectSettings()
 		}()
-	case "quit":
-		c.mu.Lock()
-		done := c.loginDone
-		if c.loginCancel != nil {
-			c.loginCancel()
-		}
-		c.mu.Unlock()
-		if done == nil {
-			C.quit_menu()
-		} else {
-			go func() {
-				<-done
-				C.quit_menu()
-			}()
-		}
-	case "automatic", "round-robin", "reorder", "weight-up", "weight-down", "weighted", "gateway-mask", "gateway-toggle", "privacy-off", "privacy-astrlink", "privacy-privacy-filter", "gateway-account", "gateway-profile", "gateway-desktop":
+	case "quit", "gateway-toggle", "takeover-on", "takeover-off", "inspect-takeover":
+		go func() {
+			op := operation
+			switch op {
+			case "takeover-on":
+				op = "enable"
+			case "takeover-off":
+				op = "restore"
+			case "inspect-takeover":
+				op = "inspect"
+			}
+			if err := c.changeConnection(op); err != nil && op != "inspect" {
+				displayMessage("Codex 接管", err.Error())
+			}
+		}()
+	case "automatic", "round-robin", "reorder", "weight-up", "weight-down", "weighted", "gateway-mask", "privacy-off", "privacy-astrlink", "privacy-privacy-filter", "gateway-account", "gateway-profile":
 		if err := c.gatewayAction(operation, item, argument); err != nil {
 			displayMessage("本地网关", err.Error())
 		}
@@ -899,4 +901,17 @@ func (c *menuController) switchMessage() string {
 		return "退出客户端，同步项目后重启。"
 	}
 	return "Codex 重连，保留当前窗口。"
+}
+
+func (c *menuController) quitLocked() {
+	done := c.loginDone
+	if c.loginCancel != nil {
+		c.loginCancel()
+	}
+	go func() {
+		if done != nil {
+			<-done
+		}
+		C.quit_menu()
+	}()
 }

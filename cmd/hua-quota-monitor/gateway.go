@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -39,6 +40,8 @@ type gatewayRoute struct {
 var errPrivacyModel = errors.New("本地隐私模型未就绪或推理失败，请检查模型安装；请求尚未发送")
 
 type modelGateway struct {
+	stopping                      atomic.Bool
+	verified                      func()
 	publish                       func(routeEntry)
 	modelConfig                   func() (string, string)
 	modelSlot                     chan struct{}
@@ -69,8 +72,8 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		gatewayError(w, 403, "Tide 网关鉴权失败")
 		return
 	}
-	if r.URL.Path != "/v1/responses" || r.URL.RawQuery != "" || r.Method != http.MethodPost {
-		gatewayError(w, 404, "仅支持 POST /v1/responses")
+	if (r.URL.Path != "/v1/responses" && r.URL.Path != "/v1/responses/compact") || r.URL.RawQuery != "" || r.Method != http.MethodPost {
+		gatewayError(w, 404, "仅支持 POST /v1/responses 和 /v1/responses/compact")
 		return
 	}
 	start := time.Now()
@@ -95,6 +98,10 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	select {
 	case g.slots <- struct{}{}:
 		defer func() { <-g.slots }()
+		if g.stopping.Load() {
+			gatewayError(w, 503, "网关正在关闭，请稍后重试")
+			return
+		}
 	default:
 		gatewayError(w, 503, "网关繁忙，请稍后重试")
 		return
@@ -134,6 +141,13 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		gatewayError(w, 400, err.Error())
 		return
+	}
+	if r.URL.Path == "/v1/responses/compact" {
+		body, err = compactRequest(body)
+		if err != nil {
+			gatewayError(w, 400, err.Error())
+			return
+		}
 	}
 	if session != "" {
 		bucket := &g.turns[sha256.Sum256([]byte(session))[0]%64]
@@ -366,7 +380,18 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 		gatewayError(w, 502, "模型接口返回了重定向")
 		return false
 	}
-	if response.StatusCode >= 200 && response.StatusCode < 300 && session != "" {
+	success := response.StatusCode >= 200 && response.StatusCode < 300
+	compact := r.URL.Path == "/v1/responses/compact"
+	if compact && success {
+		result, err := compactResponse(response.Body, body)
+		if err != nil {
+			gatewayError(w, 502, "上游未返回完整的压缩结果")
+			return false
+		}
+		response.Body = io.NopCloser(bytes.NewReader(result))
+		response.Header.Set("Content-Type", "application/json")
+	}
+	if success && session != "" {
 		g.mu.Lock()
 		if len(g.sessions) >= 4096 {
 			var oldest string
@@ -383,12 +408,17 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 	w.Header().Set("Content-Type", response.Header.Get("Content-Type"))
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(response.StatusCode)
+	verify := success && !compact && g.verified != nil && r.Header.Get("X-Tide-Source") == "managed"
+	var events responseEvents
 	stream := http.NewResponseController(w)
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := response.Body.Read(buf)
 		if n > 0 {
-			if _, e := w.Write(buf[:n]); e != nil {
+			if verify {
+				events.feed(buf[:n])
+			}
+			if written, e := w.Write(buf[:n]); e != nil || written != n {
 				trace.interrupted = true
 				break
 			}
@@ -401,6 +431,9 @@ func (g *modelGateway) attempt(w http.ResponseWriter, r *http.Request, body []by
 			trace.interrupted = err != io.EOF
 			break
 		}
+	}
+	if verify && !trace.interrupted && r.Context().Err() == nil && events.completed() {
+		g.verified()
 	}
 	return false
 }

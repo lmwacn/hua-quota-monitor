@@ -137,6 +137,7 @@ func (c *menuController) listenGateway() error {
 		client:   &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		sessions: make(map[string]gatewayRoute), cooldown: make(map[string]time.Time), load: make(map[string]int)}
 	server := &http.Server{Handler: g, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10}
+	g.verified = func() { c.markVerified(server) }
 	c.gateway.server = server
 	go func() {
 		err := server.Serve(l)
@@ -205,7 +206,7 @@ func (c *menuController) gatewayMenu() menuEntry {
 		accounts = append(accounts, line("请先添加账号"))
 	}
 	items := []menuEntry{{Title: "启用本地网关", Action: "gateway-toggle", Checked: c.gateway.server != nil}, {Title: "参与分配的账号", Children: accounts},
-		{Title: "自动识别密钥和邮箱", Action: "gateway-mask", Checked: c.gateway.settings.Automatic}, {Title: "AstrLink Guard", Action: "privacy-astrlink", Checked: c.gateway.settings.Model == "astrlink"}, {Title: "OpenAI Privacy Filter", Action: "privacy-privacy-filter", Checked: c.gateway.settings.Model == "privacy-filter"}, divider(), action("接入 Codex 桌面端…", "gateway-desktop"), action("安装 CLI 配置方案…", "gateway-profile")}
+		{Title: "自动识别密钥和邮箱", Action: "gateway-mask", Checked: c.gateway.settings.Automatic}, {Title: "AstrLink Guard", Action: "privacy-astrlink", Checked: c.gateway.settings.Model == "astrlink"}, {Title: "OpenAI Privacy Filter", Action: "privacy-privacy-filter", Checked: c.gateway.settings.Model == "privacy-filter"}, divider(), action("安装 CLI 配置方案…", "gateway-profile")}
 	if c.gateway.installing {
 		items = append(items, line("正在准备隐私模型…"))
 	}
@@ -227,32 +228,24 @@ func (s gatewaySettings) weight(id string) int {
 func (c *menuController) gatewayAction(op string, p profile, argument string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.gatewayActionLocked(op, p, argument)
+}
+
+func (c *menuController) gatewayActionLocked(op string, p profile, argument string) error {
+	if c.takeover.Busy && (op == "gateway-account" || op == "gateway-toggle") {
+		return errors.New("正在更新 Codex 配置")
+	}
 	if c.gateway.loadErr != nil {
 		return c.gateway.loadErr
 	}
 	switch op {
-	case "gateway-profile", "gateway-desktop":
+	case "gateway-profile":
 		if _, err := c.ensureGatewayFiles(); err != nil {
 			return err
 		}
 		dir := os.Getenv("CODEX_HOME")
 		if dir == "" {
 			dir = filepath.Dir(c.store.canonical)
-		}
-		if op == "gateway-desktop" {
-			binary, err := desktopCLI()
-			if err != nil {
-				return err
-			}
-			go func() {
-				if err := registerGatewayProvider(binary, dir, c.gatewayFile("gateway.key")); err != nil {
-					displayMessage("接入 Codex 未完成", err.Error())
-					return
-				}
-				displayMessage("Tide 已加入模型提供商", "请在 Codex 桌面端为新会话选择 Tide。若列表尚未更新，请重新打开客户端。")
-				c.inspectSettings()
-			}()
-			return nil
 		}
 		content := gatewayProfile(c.gatewayFile("gateway.key"))
 		path := filepath.Join(dir, "tide.config.toml")
@@ -306,6 +299,9 @@ func (c *menuController) gatewayAction(op string, p profile, argument string) er
 		next.Weights[p.ID] = min(10, max(1, next.weight(p.ID)+delta))
 	case "gateway-toggle":
 		next.Enabled = c.gateway.server == nil
+		if !next.Enabled && len(c.gateway.server.Handler.(*modelGateway).slots) > 0 {
+			return errors.New("仍有请求正在转发，网关保持开启")
+		}
 		if next.Enabled {
 			if err := c.listenGateway(); err != nil {
 				return err
@@ -329,6 +325,9 @@ func (c *menuController) gatewayAction(op string, p profile, argument string) er
 			return errors.New("账号身份不可用")
 		}
 		if i := slices.Index(next.Accounts, p.ID); i >= 0 {
+			if (c.takeover.Managed || c.hasTakeoverFile()) && len(next.Accounts) == 1 {
+				return errors.New("请先关闭接管，或加入另一个账号")
+			}
 			next.Accounts = slices.Delete(next.Accounts, i, i+1)
 		} else {
 			next.Accounts = append(next.Accounts, p.ID)

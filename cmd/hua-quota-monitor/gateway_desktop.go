@@ -31,8 +31,41 @@ func registerGatewayProvider(binary, home, key string) error {
 	return gatewayProvider(binary, home, key, true)
 }
 
-// 由 Codex 负责解析、校验和原子更新 TOML，并通过配置版本避免覆盖同时发生的编辑。
+func tideProvider(key string, managed bool) object {
+	provider := object{"name": "Tide", "base_url": "http://" + gatewayAddress + "/v1", "wire_api": "responses", "supports_websockets": false,
+		"auth": object{"command": "/bin/cat", "args": []any{key}}}
+	if managed {
+		provider["http_headers"] = object{"X-Tide-Source": "managed"}
+	}
+	return provider
+}
+
 func gatewayProvider(binary, home, key string, register bool) error {
+	return editUserConfig(binary, home, func(config userConfig) ([]object, error) {
+		if current, ok := config.Providers["tide"]; ok {
+			if reflect.DeepEqual(current, tideProvider(key, false)) || reflect.DeepEqual(current, tideProvider(key, true)) {
+				return nil, nil
+			}
+			return nil, errProviderConflict
+		}
+		if !register {
+			return nil, errProviderMissing
+		}
+		return []object{replaceConfig("model_providers.tide", tideProvider(key, false))}, nil
+	})
+}
+
+type userConfig struct {
+	Default   *string        `json:"model_provider"`
+	Providers map[string]any `json:"model_providers"`
+}
+
+func replaceConfig(path string, value any) object {
+	return object{"keyPath": path, "value": value, "mergeStrategy": "replace"}
+}
+
+// 由 Codex 负责解析、校验和原子更新 TOML，并通过配置版本避免覆盖同时发生的编辑。
+func editUserConfig(binary, home string, edit func(userConfig) ([]object, error)) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "app-server")
@@ -94,31 +127,31 @@ func gatewayProvider(binary, home, key string, register bool) error {
 		Layers []struct {
 			Name    struct{ Type, File, Profile string }
 			Version string
-			Config  struct {
-				Providers map[string]any `json:"model_providers"`
-			}
+			Config  userConfig
 		}
 	}
 	if err := call("config/read", object{"includeLayers": true}, &read); err != nil {
 		return err
 	}
-	provider := object{"name": "Tide", "base_url": "http://" + gatewayAddress + "/v1", "wire_api": "responses", "supports_websockets": false,
-		"auth": object{"command": "/bin/cat", "args": []any{key}}}
 	for _, layer := range read.Layers {
 		if layer.Name.Type != "user" || layer.Name.Profile != "" || filepath.Clean(layer.Name.File) != filepath.Join(home, "config.toml") {
 			continue
 		}
-		if current, ok := layer.Config.Providers["tide"]; ok {
-			if reflect.DeepEqual(current, provider) {
-				return nil
-			}
-			return errProviderConflict
+		edits, err := edit(layer.Config)
+		if err != nil || len(edits) == 0 {
+			return err
 		}
-		if !register {
-			return errProviderMissing
+		if layer.Version == "" {
+			return errors.New("缺少 Codex 配置版本，无法安全写入")
 		}
-		edit := object{"keyPath": "model_providers.tide", "value": provider, "mergeStrategy": "replace"}
-		return call("config/batchWrite", object{"edits": []object{edit}, "expectedVersion": layer.Version, "filePath": layer.Name.File}, nil)
+		var reply struct{ Status string }
+		if err := call("config/batchWrite", object{"edits": edits, "expectedVersion": layer.Version, "filePath": layer.Name.File}, &reply); err != nil {
+			return err
+		}
+		if reply.Status != "ok" {
+			return errors.New("Codex 未确认配置生效，请检查是否存在更高优先级的配置")
+		}
+		return nil
 	}
 	return errors.New("无法确定 Codex 用户配置的位置")
 }
