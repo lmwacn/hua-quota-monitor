@@ -1,12 +1,12 @@
 #import "panel.h"
 #include "_cgo_export.h"
 
-static const CGFloat PanelWidth = 336;
+static const CGFloat PanelWidth = 360;
 static const CGFloat PanelInset = 11;
 static const CGFloat AccountsTop = 76;
-static const CGFloat AccountsHeightLimit = 374;
+static const CGFloat AccountsHeightLimit = 416;
 static const CGFloat RowHeight = 96;
-static const CGFloat TileHeight = 84;
+static const CGFloat TileHeight = 46;
 
 
 static const NSTimeInterval PageTransitionDuration = 0.18;
@@ -160,111 +160,113 @@ static NSColor *window_color(NSDictionary *window) {
     return NSColor.systemGreenColor;
 }
 
-@interface QuotaGauge : NSView
-@property(nonatomic, retain) NSDictionary *windowData;
+static NSString *const AccountDragType = @"app.tide.account-order";
+
+@interface TideGrip : NSImageView <NSDraggingSource>
 @end
 
-@implementation QuotaGauge
-- (void)drawRect:(NSRect)dirtyRect {
-    NSNumber *fraction = self.windowData[@"fraction"];
-    NSColor *color = fraction ? window_color(self.windowData) : NSColor.tertiaryLabelColor;
-    CGFloat radius = (NSWidth(self.bounds) - 8) / 2;
-    NSPoint center = NSMakePoint(NSMidX(self.bounds), 4);
-    NSBezierPath *track = [NSBezierPath bezierPath];
-    [track appendBezierPathWithArcWithCenter:center radius:radius startAngle:180 endAngle:0 clockwise:YES];
-    track.lineWidth = 7;
-    track.lineCapStyle = NSLineCapStyleRound;
-    [[NSColor.labelColor colorWithAlphaComponent:0.10] setStroke];
-    [track stroke];
-    if (fraction.doubleValue > 0) {
-        CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
-        CGContextSaveGState(ctx);
-        CGContextAddArc(ctx, center.x, center.y, radius, M_PI, M_PI * (1 - fraction.doubleValue), 1);
-        CGContextSetLineWidth(ctx, track.lineWidth);
-        CGContextSetLineCap(ctx, kCGLineCapRound);
-        CGContextReplacePathWithStrokedPath(ctx);
-        CGContextClip(ctx);
-        NSColor *end = [color blendedColorWithFraction:0.63 ofColor:NSColor.systemYellowColor] ?: color;
-        NSGradient *gradient = [[[NSGradient alloc] initWithStartingColor:color endingColor:end] autorelease];
-        [gradient drawInRect:self.bounds angle:0];
-        CGContextRestoreGState(ctx);
+@implementation TideGrip
+- (void)resetCursorRects {
+    [self addCursorRect:self.bounds cursor:NSCursor.openHandCursor];
+}
+- (void)mouseDown:(NSEvent *)event {
+    // 等待实际拖动，单击手柄不改变顺序。
+}
+- (void)mouseDragged:(NSEvent *)event {
+    NSView *card = self.superview;
+    NSPasteboardItem *data = [[[NSPasteboardItem alloc] init] autorelease];
+    [data setString:card.identifier forType:AccountDragType];
+    NSDraggingItem *item = [[[NSDraggingItem alloc] initWithPasteboardWriter:data] autorelease];
+    NSBitmapImageRep *bitmap = [card bitmapImageRepForCachingDisplayInRect:card.bounds];
+    [card cacheDisplayInRect:card.bounds toBitmapImageRep:bitmap];
+    NSImage *preview = [[[NSImage alloc] initWithSize:card.bounds.size] autorelease];
+    [preview addRepresentation:bitmap];
+    [item setDraggingFrame:[self convertRect:card.bounds fromView:card] contents:preview];
+    [self beginDraggingSessionWithItems:@[item] event:event source:self];
+}
+- (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+    return context == NSDraggingContextWithinApplication ? NSDragOperationMove : NSDragOperationNone;
+}
+@end
+
+@interface TideList : QuotaPanelView
+@property(nonatomic, assign) NSView *marker;
+@property(nonatomic) BOOL pinned;
+@end
+
+@implementation TideList
+- (NSArray *)orderForGrip:(NSView *)grip atY:(CGFloat)y {
+    NSMutableArray *names = [NSMutableArray array];
+    NSUInteger index = 0;
+    for (NSView *card in self.subviews) {
+        if (card == self.marker || !card.identifier || card == grip.superview) continue;
+        [names addObject:card.identifier];
+        if (y >= NSMidY(card.frame)) index++;
     }
-    NSString *text = fraction ? self.windowData[@"remaining"] : @"—";
-    NSDictionary *attributes = @{
-        NSFontAttributeName:[NSFont monospacedDigitSystemFontOfSize:15 weight:NSFontWeightBold],
-        NSForegroundColorAttributeName:fraction && [self.windowData[@"level"] isEqual:@"caution"] ? NSColor.labelColor : color
-    };
-    NSSize size = [text sizeWithAttributes:attributes];
-    [text drawAtPoint:NSMakePoint(NSMidX(self.bounds) - size.width / 2,
-                                  0) withAttributes:attributes];
+    if (self.pinned) index = MAX(1,index);
+    [names insertObject:grip.superview.identifier atIndex:index];
+    return names;
 }
-- (void)dealloc {
-    [_windowData release];
-    [super dealloc];
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info {
+    return [self draggingUpdated:info];
+}
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info {
+    NSView *grip = info.draggingSource;
+    if (![grip isKindOfClass:TideGrip.class] || grip.superview.superview != self) return NSDragOperationNone;
+    CGFloat y = [self convertPoint:info.draggingLocation fromView:nil].y;
+    CGFloat line = 0;
+    for (NSView *card in self.subviews) {
+        if (card == self.marker || !card.identifier) continue;
+        if (y < NSMidY(card.frame) && !(self.pinned && card == self.subviews.firstObject)) break;
+        line = NSMaxY(card.frame)+3;
+    }
+    self.marker.hidden = NO;
+    [self.marker setFrameOrigin:NSMakePoint(2,line)];
+    return NSDragOperationMove;
+}
+- (void)draggingExited:(id<NSDraggingInfo>)info { self.marker.hidden = YES; }
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
+    self.marker.hidden = YES;
+    NSView *grip = info.draggingSource;
+    if (![grip isKindOfClass:TideGrip.class] || grip.superview.superview != self) return NO;
+    NSArray *order = [self orderForGrip:grip atY:[self convertPoint:info.draggingLocation fromView:nil].y];
+    NSData *json = [NSJSONSerialization dataWithJSONObject:order options:0 error:nil];
+    NSString *value = [[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] autorelease];
+    if (!value) return NO;
+    quotaMenuAction((char *)[@"reorder:" stringByAppendingString:value].UTF8String);
+    return YES;
 }
 @end
 
-static void quota_meter(NSView *row, NSDictionary *window, CGFloat x, CGFloat width) {
-    NSString *value = window[@"remaining"] ?: @"暂无";
-    NSString *reset = window[@"reset_countdown"];
-    NSString *name = window[@"label"];
-    if ([name isEqualToString:@"周额度"]) name = @"本周";
-    if ([name isEqualToString:@"月额度"]) name = @"本月";
-    label(row, name, NSMakeRect(x, 8, width - 48, 15),
-          [NSFont systemFontOfSize:9 weight:NSFontWeightMedium], NSColor.secondaryLabelColor).toolTip = window[@"label"];
-    NSTextField *remaining = label(row, value, NSMakeRect(x + width - 46, 6, 46, 18),
-                                  [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightSemibold],
-                                  NSColor.labelColor);
-    remaining.alignment = NSTextAlignmentRight;
-    remaining.accessibilityLabel = [NSString stringWithFormat:@"%@剩余 %@", window[@"label"], value];
-    CGFloat barY = 25;
-    QuotaPanelView *track = panel_view(NSMakeRect(x, barY, width, 3));
-    track.fill = [NSColor.labelColor colorWithAlphaComponent:0.11];
-    track.cornerRadius = 1.5;
-    track.accessibilityElement = NO;
-    [row addSubview:track];
-    CGFloat fillWidth = width * [window[@"fraction"] doubleValue];
-    if (fillWidth > 0) {
-        QuotaPanelView *fill = panel_view(NSMakeRect(0, 0, fillWidth, 3));
+static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, NSString *emptyCaption) {
+    NSString *period = window[@"label"];
+    if ([period isEqual:@"周额度"]) period = @"本周";
+    if ([period isEqual:@"月额度"]) period = @"本月";
+    NSString *caption = period.length ? [period stringByAppendingString:@"剩余"] : emptyCaption;
+    CGFloat width = NSWidth(frame);
+    QuotaPanelView *tile = panel_view(frame);
+    [parent addSubview:tile];
+    label(tile,caption,NSMakeRect(0,0,width-47,17),[NSFont systemFontOfSize:11 weight:NSFontWeightMedium],NSColor.secondaryLabelColor);
+    NSString *value = window[@"remaining"] ?: @"—";
+    label(tile,value,NSMakeRect(width-48,-1,48,18),[NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightSemibold],
+          [window[@"level"] isEqual:@"low"] ? NSColor.systemRedColor : NSColor.labelColor).alignment = NSTextAlignmentRight;
+    QuotaPanelView *track = panel_view(NSMakeRect(1,20,width-2,5));
+    track.fill = [NSColor.labelColor colorWithAlphaComponent:0.08];
+    track.cornerRadius = 2.5;
+    [tile addSubview:track];
+    CGFloat amount = NSWidth(track.frame)*[window[@"fraction"] doubleValue];
+    if (amount > 0) {
+        QuotaPanelView *fill = panel_view(NSMakeRect(0,0,amount,5));
         fill.fill = window_color(window);
-        fill.cornerRadius = 1.5;
-        fill.accessibilityElement = NO;
+        fill.cornerRadius = MIN(2.5,amount/2);
         [track addSubview:fill];
     }
-    if (reset.length) {
-        NSTextField *time = label(row, reset, NSMakeRect(x, barY + 7, width, 14),
-                                  [NSFont monospacedDigitSystemFontOfSize:9 weight:NSFontWeightRegular],
-                                  NSColor.secondaryLabelColor);
-        time.toolTip = [window[@"reset"] stringByAppendingString:@" 重置"];
-    }
-}
-
-static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, BOOL wide, NSString *emptyCaption) {
-    NSString *period = window[@"label"];
-    if ([period isEqualToString:@"周额度"]) period = @"本周";
-    if ([period isEqualToString:@"月额度"]) period = @"本月";
-    NSString *caption = period.length ? [period stringByAppendingString:@"剩余"] : emptyCaption;
-    QuotaPanelView *row = panel_view(frame);
-    row.fill = [NSColor.labelColor colorWithAlphaComponent:0.047];
-    row.cornerRadius = 8;
-    [parent addSubview:row];
-    CGFloat width = NSWidth(frame);
-    QuotaGauge *ring = [[[QuotaGauge alloc] initWithFrame:NSMakeRect(wide ? width - 122 : (width - 80) / 2, wide ? 8 : 20, 80, 45)] autorelease];
-    ring.windowData = window;
-    ring.accessibilityElement = NO;
-    [row addSubview:ring];
-    label(row, caption, NSMakeRect(10, wide ? 10 : 5, wide ? width - 140 : width - 20, 18),
-          [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold], NSColor.labelColor);
-    NSString *summary = window ? [NSString stringWithFormat:@"%@ %@", caption, window[@"remaining"]] : caption;
     NSString *reset = window[@"reset_countdown"];
     if (reset.length) {
-        NSTextField *time = label(row, reset, NSMakeRect(wide ? 10 : 2, wide ? 33 : 66, wide ? width - 140 : width - 4, 16),
-                                  [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular], NSColor.secondaryLabelColor);
-        time.alignment = wide ? NSTextAlignmentLeft : NSTextAlignmentCenter;
+        NSTextField *time = label(tile,reset,NSMakeRect(0,29,width,16),[NSFont systemFontOfSize:10.5],NSColor.secondaryLabelColor);
         time.toolTip = [window[@"reset"] stringByAppendingString:@" 重置"];
-        summary = [NSString stringWithFormat:@"%@，%@", summary, reset];
     }
-    return summary;
+    return [NSString stringWithFormat:@"%@ %@ %@",caption,value,reset ?: @""];
 }
 
 @interface QuotaPanelController () <NSPopoverDelegate> {
@@ -314,7 +316,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     BOOL (^changed)(NSString *) = ^BOOL(NSString *key) {
         return old[key] != next[key] && ![old[key] isEqual:next[key]];
     };
-    BOOL routesChanged = changed(@"routes");
+    BOOL routesChanged = changed(@"routes") || changed(@"accounts") || changed(@"weighted");
     BOOL quotaChanged = changed(@"accounts") || changed(@"updated") || changed(@"account_busy") || changed(@"has_error") || changed(@"additions") || changed(@"switch_message");
     BOOL settingsChanged = changed(@"settings");
     BOOL updatingChanged = changed(@"updating");
@@ -524,7 +526,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 - (void)settingAction:(NSButton *)sender {
     NSString *operation = [[sender.identifier copy] autorelease];
     // 勾选结果以落盘后收到的模型为准。
-    if ([operation hasPrefix:@"privacy-"] || [operation hasPrefix:@"gateway-account:"] || [@[@"gateway-toggle",@"gateway-mask",@"balance"] containsObject:operation])
+    if ([operation isEqual:@"weighted"] || [operation hasPrefix:@"gateway-account:"] || [@[@"gateway-toggle",@"gateway-mask",@"balance"] containsObject:operation])
         sender.state = sender.state == NSControlStateValueOn ? NSControlStateValueOff : NSControlStateValueOn;
     quotaMenuAction((char *)operation.UTF8String);
 }
@@ -644,7 +646,38 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     CGFloat width = PanelWidth-2*PanelInset;
     QuotaPanelView *document = panel_view(NSMakeRect(0,0,width,0));
     NSArray *rows = _model[@"panel"][@"routes"] ?: @[];
-    CGFloat y = 4;
+    BOOL weighted = [_model[@"panel"][@"weighted"] boolValue];
+    label(document,@"按权重分配新会话",NSMakeRect(6,5,width-62,19),[NSFont systemFontOfSize:13 weight:NSFontWeightSemibold],NSColor.labelColor);
+    NSSwitch *mode = [[[NSSwitch alloc] initWithFrame:NSMakeRect(width-45,3,36,22)] autorelease];
+    mode.identifier = @"weighted";
+    mode.accessibilityLabel = @"按权重分配新会话";
+    mode.state = weighted;
+    mode.target = self;
+    mode.action = @selector(settingAction:);
+    [document addSubview:mode];
+    CGFloat y = 34;
+    if (weighted) {
+        for (NSDictionary *account in self.accounts) {
+            if (![account[@"route_enabled"] boolValue]) continue;
+            NSInteger weight = [account[@"weight"] integerValue];
+            label(document,account[@"label"],NSMakeRect(7,y+4,width-115,19),[NSFont systemFontOfSize:13],NSColor.labelColor);
+            label(document,[account[@"weight"] stringValue],NSMakeRect(width-70,y+4,32,18),[NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightMedium],NSColor.labelColor).alignment = NSTextAlignmentCenter;
+            for (NSString *op in @[@"weight-down:",@"weight-up:"]) {
+                BOOL up = [op isEqual:@"weight-up:"];
+                NSButton *step = button(document,up ? @"+" : @"−",NSMakeRect(width-(up ? 35 : 99),y,28,24),self,@selector(settingAction:));
+                step.identifier = [op stringByAppendingString:account[@"name"]];
+                step.accessibilityLabel = [NSString stringWithFormat:@"%@%@权重",account[@"label"],up ? @"增加" : @"降低"];
+                step.enabled = up ? weight < 10 : weight > 1;
+            }
+            y += 30;
+        }
+        if (y == 34) {
+            label(document,@"请先在额度页选择参与路由的账号",NSMakeRect(6,y,width-12,18),[NSFont systemFontOfSize:12],NSColor.secondaryLabelColor);
+            y += 24;
+        }
+    }
+    label(document,@"最近请求",NSMakeRect(6,y+4,width-12,17),[NSFont systemFontOfSize:11 weight:NSFontWeightSemibold],NSColor.secondaryLabelColor);
+    y += 26;
     for (NSDictionary *route in rows) {
         NSString *title = [NSString stringWithFormat:@"#%@  %@", route[@"id"], route[@"model"]];
         label(document,title,NSMakeRect(6,y,width-90,18),[NSFont boldSystemFontOfSize:13],NSColor.labelColor);
@@ -659,10 +692,10 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         y+=69;
     }
     if (!rows.count) {
-        label(document,@"暂无路由记录",NSMakeRect(6,26,width-12,20),[NSFont boldSystemFontOfSize:14],NSColor.labelColor);
-        label(document,@"通过 Tide 网关发出请求后，可在这里查看处理账号。",NSMakeRect(6,51,width-12,20),[NSFont systemFontOfSize:12],NSColor.secondaryLabelColor);
+        label(document,@"暂无路由记录",NSMakeRect(6,y+6,width-12,20),[NSFont boldSystemFontOfSize:14],NSColor.labelColor);
+        label(document,@"通过 Tide 网关发出请求后，可在这里查看处理账号。",NSMakeRect(6,y+29,width-12,20),[NSFont systemFontOfSize:12],NSColor.secondaryLabelColor);
     }
-    return [self pageWithDocument:document height:MAX(y,110)];
+    return [self pageWithDocument:document height:rows.count ? y : y+62];
 }
 
 - (NSView *)pageWithDocument:(NSView *)document height:(CGFloat)y {
@@ -826,13 +859,13 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         CGFloat full = width - 32;
         CGFloat meterWidth = pair ? (full - 16) / 2 : full;
         NSView *meters = panel_view(NSMakeRect(0, y, width, 48));
-        quota_meter(meters, windows[index], 16, meterWidth);
-        if (pair) quota_meter(meters, windows[index + 1], 32 + meterWidth, meterWidth);
+        quota_tile(meters, windows[index], NSMakeRect(16,0,meterWidth,46), @"暂无额度");
+        if (pair) quota_tile(meters, windows[index + 1], NSMakeRect(32+meterWidth,0,meterWidth,46), @"暂无额度");
         [row addSubview:meters];
         y += 48;
     }
     if ([account[@"card_hint"] length]) {
-        NSTextField *hint = label(row, account[@"card_hint"], NSMakeRect(18, y + 5, width - 65, 16),
+        NSTextField *hint = label(row, account[@"card_hint"], NSMakeRect(13, y + 1, width - 26, 16),
                                   [NSFont systemFontOfSize:11], NSColor.secondaryLabelColor);
         hint.toolTip = account[@"card_tooltip"];
         hint.accessibilityHelp = hint.toolTip;
@@ -845,7 +878,9 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
     NSDictionary *panel = _model[@"panel"];
     CGFloat panelWidth = PanelWidth;
     CGFloat width = panelWidth - PanelInset * 2;
-    QuotaPanelView *document = panel_view(NSMakeRect(0, 0, width, 0));
+    TideList *document = [[[TideList alloc] initWithFrame:NSMakeRect(0,0,width,0)] autorelease];
+    document.pinned = [[self.accounts firstObject][@"selected"] boolValue];
+    [document registerForDraggedTypes:@[AccountDragType]];
     CGFloat y = 0;
     for (NSDictionary *account in self.accounts) {
         BOOL dual = account[@"weekly"] && account[@"five_hour"];
@@ -853,7 +888,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         BOOL resumeAuth = [account[@"resume_auth"] boolValue];
         BOOL hasStatus = [account[@"cached"] boolValue] || needsAuth;
         CGFloat tileY = hasStatus ? 54 : 35;
-        CGFloat tileHeight = dual ? TileHeight : 61;
+        CGFloat tileHeight = TileHeight;
         CGFloat baseHeight = tileY + tileHeight + 6;
         QuotaPanelView *row = panel_view(NSMakeRect(0, y, width, baseHeight));
         row.identifier = account[@"name"];
@@ -866,8 +901,17 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         BOOL pinned = [account[@"selected"] boolValue];
         NSString *plan = account[@"plan"];
         CGFloat top = 8;
-        CGFloat left = active ? 34 : 14;
-        CGFloat tileWidth = dual ? (width - 18) / 2 : width - 12;
+        row.fill = active ? [NSColor colorWithRed:0.93 green:0.96 blue:1 alpha:1] : [NSColor colorWithWhite:0.965 alpha:1];
+        row.cornerRadius = 11;
+        if (!pinned) {
+            TideGrip *grip = [[[TideGrip alloc] initWithFrame:NSMakeRect(4,6,20,24)] autorelease];
+            grip.image = [NSImage imageWithSystemSymbolName:@"line.3.horizontal" accessibilityDescription:@"拖动排序"];
+            grip.contentTintColor = NSColor.tertiaryLabelColor;
+            grip.toolTip = @"拖动调整显示顺序";
+            [row addSubview:grip];
+        }
+        CGFloat left = (pinned ? 12 : 26) + (active ? 20 : 0);
+        CGFloat tileWidth = dual ? (width - 42) / 2 : width - 26;
         CGFloat moreX = active && !needsAuth && !resumeAuth ? width - 36 : width - 108;
         CGFloat right = moreX - 3;
         BOOL canRoute = account[@"route_enabled"] != nil;
@@ -878,7 +922,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         CGFloat naturalWidth = ceil([name sizeWithAttributes:@{NSFontAttributeName:nameFont}].width) + 5;
         if (active) {
             NSImageView *check = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"checkmark.circle.fill" accessibilityDescription:@"当前登录"]];
-            check.frame = NSMakeRect(12, top + 1, 18, 18);
+            check.frame = NSMakeRect(left-20, top + 1, 18, 18);
             check.contentTintColor = NSColor.systemBlueColor;
             [row addSubview:check];
         }
@@ -915,9 +959,9 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
             [row addSubview:route];
         }
         NSString *emptyCaption = [account[@"unavailable"] boolValue] ? @"额度暂不可用" : @"暂无额度";
-        NSString *summary = quota_tile(row, account[@"summary"], NSMakeRect(width - tileWidth - 6, tileY, tileWidth, tileHeight), !dual, emptyCaption);
+        NSString *summary = quota_tile(row, account[@"summary"], NSMakeRect(width - tileWidth - 13, tileY, tileWidth, tileHeight), emptyCaption);
         if (dual) {
-            NSString *shortWindow = quota_tile(row, account[@"five_hour"], NSMakeRect(6, tileY, tileWidth, tileHeight), NO, emptyCaption);
+            NSString *shortWindow = quota_tile(row, account[@"five_hour"], NSMakeRect(13, tileY, tileWidth, tileHeight), emptyCaption);
             summary = [NSString stringWithFormat:@"%@，%@", summary, shortWindow];
         }
         NSString *subtitle = [meta componentsJoinedByString:@" · "];
@@ -983,9 +1027,13 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         [self addDetails:account toRow:row];
         [document addSubview:row];
         y += NSHeight(row.frame);
-        [document addSubview:panel_view(NSMakeRect(0, y, width, 5))];
-        y += 5;
+        y += 8;
     }
+    QuotaPanelView *marker = panel_view(NSMakeRect(2,0,width-4,2));
+    marker.fill = NSColor.controlAccentColor;
+    marker.hidden = YES;
+    [document addSubview:marker];
+    document.marker = marker;
     if (!self.accounts.count) {
         label(document, @"暂无监控账号", NSMakeRect(10, 15, width - 20, 20),
               [NSFont systemFontOfSize:13], NSColor.secondaryLabelColor);

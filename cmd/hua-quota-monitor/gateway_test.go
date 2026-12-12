@@ -341,3 +341,56 @@ func TestRouteHistoryCapturesFailover(t *testing.T) {
 		t.Fatal("未鉴权请求进入记录")
 	}
 }
+
+func TestWeightedNewSessionsAndAffinity(t *testing.T) {
+	g := testGateway(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, r.Header.Get("ChatGPT-Account-Id"))
+	})
+	accounts := g.accounts()
+	accounts[0].weight = 1
+	accounts[1].weight = 3
+	g.accounts = func() []routeAccount { return append([]routeAccount(nil), accounts...) }
+	request := func(id int) string {
+		w := callGateway(g, `{"input":"test"}`, func(r *http.Request) { r.Header.Set("Session_id", fmt.Sprintf("chat-%d", id)) })
+		if w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	counts := map[string]int{}
+	for i := 0; i < 40; i++ {
+		id := request(i)
+		counts[id]++
+		if i%3 == 0 && request(i) != id {
+			t.Fatal("已有会话换号")
+		}
+	}
+	if counts["alpha"] != 10 || counts["beta"] != 30 {
+		t.Fatal(counts)
+	}
+	g.backoff("beta", time.Minute)
+	if request(100) != "alpha" {
+		t.Fatal("冷却账号仍被分配")
+	}
+}
+
+func TestAccountDisplayOrderIndependentOfRouting(t *testing.T) {
+	c := menuController{store: accountStore{root: t.TempDir()}, profiles: []profile{
+		{Name: "pin", ID: "p", Selected: true}, {Name: "a", ID: "a", Active: true}, {Name: "b", ID: "b"},
+	}}
+	c.gateway.settings.Accounts = []string{"a", "b"}
+	for _, op := range []string{"weighted", "weight-up", "reorder"} {
+		if err := c.gatewayAction(op, c.profiles[1], `["pin","b","a"]`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restored := menuController{store: c.store, profiles: c.profiles}
+	restored.loadGateway()
+	panel := restored.panelModelLocked("pin", nil, nil)
+	if !panel.Weighted || panel.Accounts[1].Name != "b" || panel.Accounts[2].Weight != 2 || restored.profiles[1].Name != "a" || restored.gateway.settings.Accounts[0] != "a" {
+		t.Fatalf("%+v", panel)
+	}
+	if err := c.gatewayAction("reorder", profile{}, `["pin","a","a"]`); err == nil {
+		t.Fatal("接受了重复的账号")
+	}
+}

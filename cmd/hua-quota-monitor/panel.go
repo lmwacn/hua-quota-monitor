@@ -22,6 +22,7 @@ type panelWindow struct {
 }
 
 type panelAccount struct {
+	Weight       int           `json:"weight,omitempty"`
 	RouteEnabled *bool         `json:"route_enabled,omitempty"`
 	Name         string        `json:"name"`
 	Label        string        `json:"label"`
@@ -43,6 +44,7 @@ type panelAccount struct {
 }
 
 type panelModel struct {
+	Weighted      bool           `json:"weighted"`
 	Routes        []routeEntry   `json:"routes,omitempty"`
 	SwitchMessage string         `json:"switch_message"`
 	AccountBusy   bool           `json:"account_busy,omitempty"`
@@ -165,7 +167,8 @@ func nextResetCardExpiry(reset object, now time.Time) time.Time {
 
 func (c *menuController) panelModelLocked(selected string, additions, settings []menuEntry) panelModel {
 	panel := panelModel{
-		Routes: c.gateway.routes, SwitchMessage: c.switchMessage(),
+		Weighted: c.gateway.settings.Weighted,
+		Routes:   c.gateway.routes, SwitchMessage: c.switchMessage(),
 		AccountBusy: c.mutating || c.loginCancel != nil, Updating: c.refreshing || c.mutating, HasError: c.refreshError != nil,
 		Additions: additions, Settings: settings, Accounts: make([]panelAccount, 0, len(c.profiles)),
 	}
@@ -183,6 +186,9 @@ func (c *menuController) panelModelLocked(selected string, additions, settings [
 		if item.ID != "" {
 			enabled := slices.Contains(c.gateway.settings.Accounts, item.ID)
 			account.RouteEnabled = &enabled
+			if enabled {
+				account.Weight = c.gateway.settings.weight(item.ID)
+			}
 		}
 		account.ResumeAuth = c.loginTarget != "" && c.loginTarget == item.Name && c.loginURL != ""
 		panel.Accounts = append(panel.Accounts, account)
@@ -190,9 +196,17 @@ func (c *menuController) panelModelLocked(selected string, additions, settings [
 	if !newest.IsZero() {
 		panel.Updated = newest.Local().Format("15:04")
 	}
+	rank := map[string]int{}
+	for i, name := range c.gateway.settings.DisplayOrder {
+		rank[name] = i + 1
+	}
 	sort.SliceStable(panel.Accounts, func(i, j int) bool {
 		if panel.Accounts[i].Selected != panel.Accounts[j].Selected {
 			return panel.Accounts[i].Selected
+		}
+		a, b := rank[panel.Accounts[i].Name], rank[panel.Accounts[j].Name]
+		if a != b {
+			return a != 0 && (b == 0 || a < b)
 		}
 		return panel.Accounts[i].Active && !panel.Accounts[j].Active
 	})

@@ -691,6 +691,10 @@ func quotaMenuAction(value *C.char) {
 		return
 	}
 	operation, name, _ := strings.Cut(C.GoString(value), ":")
+	var argument string
+	if operation == "reorder" {
+		argument, name = name, ""
+	}
 	c.mu.Lock()
 	var item profile
 	for _, candidate := range c.profiles {
@@ -719,8 +723,8 @@ func quotaMenuAction(value *C.char) {
 				C.quit_menu()
 			}()
 		}
-	case "gateway-mask", "gateway-toggle", "privacy-off", "privacy-astrlink", "privacy-privacy-filter", "gateway-account", "gateway-profile", "gateway-desktop":
-		if err := c.gatewayAction(operation, item); err != nil {
+	case "reorder", "weight-up", "weight-down", "weighted", "gateway-mask", "gateway-toggle", "privacy-off", "privacy-astrlink", "privacy-privacy-filter", "gateway-account", "gateway-profile", "gateway-desktop":
+		if err := c.gatewayAction(operation, item, argument); err != nil {
 			displayMessage("本地网关", err.Error())
 		}
 	case "dashboard", "sync":

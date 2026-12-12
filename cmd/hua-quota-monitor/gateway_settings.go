@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -20,10 +21,13 @@ import (
 )
 
 type gatewaySettings struct {
-	Model     string   `json:"privacy_model,omitempty"`
-	Automatic bool     `json:"automatic_mask"`
-	Enabled   bool     `json:"enabled"`
-	Accounts  []string `json:"accounts"`
+	DisplayOrder []string       `json:"display_order,omitempty"`
+	Weighted     bool           `json:"weighted,omitempty"`
+	Weights      map[string]int `json:"weights,omitempty"`
+	Model        string         `json:"privacy_model,omitempty"`
+	Automatic    bool           `json:"automatic_mask"`
+	Enabled      bool           `json:"enabled"`
+	Accounts     []string       `json:"accounts"`
 }
 
 type gatewayService struct {
@@ -163,7 +167,11 @@ func (c *menuController) gatewayAccounts() []routeAccount {
 			}
 		}
 		if left > 0 {
-			out = append(out, routeAccount{p, left})
+			a := routeAccount{profile: p, remaining: left}
+			if c.gateway.settings.Weighted {
+				a.weight = c.gateway.settings.weight(p.ID)
+			}
+			out = append(out, a)
 		}
 	}
 	return out
@@ -195,7 +203,11 @@ func (c *menuController) gatewayMenu() menuEntry {
 	return menuEntry{Title: "本地网关 · " + state, Symbol: "point.3.connected.trianglepath.dotted", Children: items}
 }
 
-func (c *menuController) gatewayAction(op string, p profile) error {
+func (s gatewaySettings) weight(id string) int {
+	return min(10, max(1, s.Weights[id]))
+}
+
+func (c *menuController) gatewayAction(op string, p profile, argument string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch op {
@@ -241,6 +253,34 @@ func (c *menuController) gatewayAction(op string, p profile) error {
 	next := c.gateway.settings
 	next.Accounts = slices.Clone(next.Accounts)
 	switch op {
+	case "reorder":
+		var order []string
+		if err := json.Unmarshal([]byte(argument), &order); err != nil || len(order) != len(c.profiles) {
+			return errors.New("账号列表已变化，请重新排序")
+		}
+		seen := map[string]bool{}
+		for _, name := range order {
+			if seen[name] || !containsProfile(c.profiles, name) {
+				return errors.New("账号列表已变化，请重新排序")
+			}
+			seen[name] = true
+		}
+		next.DisplayOrder = order
+	case "weighted":
+		next.Weighted = !next.Weighted
+	case "weight-up", "weight-down":
+		if p.ID == "" || !slices.Contains(next.Accounts, p.ID) {
+			return errors.New("请先将账号加入路由")
+		}
+		next.Weights = maps.Clone(next.Weights)
+		if next.Weights == nil {
+			next.Weights = map[string]int{}
+		}
+		delta := 1
+		if op == "weight-down" {
+			delta = -1
+		}
+		next.Weights[p.ID] = min(10, max(1, next.weight(p.ID)+delta))
 	case "gateway-toggle":
 		next.Enabled = c.gateway.server == nil
 		if next.Enabled {

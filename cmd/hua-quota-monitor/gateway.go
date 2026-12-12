@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"sort"
@@ -26,6 +27,7 @@ const gatewayBodyLimit = 16 << 20
 type routeAccount struct {
 	profile
 	remaining float64
+	weight    int
 }
 
 type gatewayRoute struct {
@@ -45,11 +47,13 @@ type modelGateway struct {
 	client                        *http.Client
 	slots                         chan struct{}
 
-	mu       sync.Mutex
-	sessions map[string]gatewayRoute
-	cooldown map[string]time.Time
-	load     map[string]int
-	turns    [64]sync.Mutex
+	mu          sync.Mutex
+	sessions    map[string]gatewayRoute
+	cooldown    map[string]time.Time
+	load        map[string]int
+	scores      map[string]int
+	lastWeights map[string]int
+	turns       [64]sync.Mutex
 }
 
 func gatewayError(w http.ResponseWriter, status int, message string) {
@@ -171,14 +175,40 @@ func (g *modelGateway) reserve(session string, bound bool, tried map[string]bool
 		}
 		return a.remaining > b.remaining
 	})
+	eligible := accounts[:0]
 	for _, a := range accounts {
-		if tried[a.ID] || g.cooldown[a.ID].After(now) || (bound && old.account != a.ID) {
-			continue
+		if !tried[a.ID] && !g.cooldown[a.ID].After(now) && (!bound || old.account == a.ID) {
+			eligible = append(eligible, a)
 		}
-		g.load[a.ID]++
-		return a, true
 	}
-	return routeAccount{}, false
+	if len(eligible) == 0 {
+		return routeAccount{}, false
+	}
+	pick := eligible[0]
+	if pick.weight == 0 {
+		g.lastWeights = nil
+	} else if pick.ID != old.account {
+		// 只对新分配计权，已有会话继续使用原账号。
+		weights := make(map[string]int, len(eligible))
+		for _, a := range eligible {
+			weights[a.ID] = a.weight
+		}
+		if !maps.Equal(weights, g.lastWeights) {
+			g.scores = map[string]int{}
+			g.lastWeights = weights
+		}
+		total := 0
+		for _, a := range eligible {
+			total += a.weight
+			g.scores[a.ID] += a.weight
+			if g.scores[a.ID] > g.scores[pick.ID] {
+				pick = a
+			}
+		}
+		g.scores[pick.ID] -= total
+	}
+	g.load[pick.ID]++
+	return pick, true
 }
 
 func (g *modelGateway) forward(w http.ResponseWriter, r *http.Request, body []byte, session string, bound bool, trace *routeEntry) {
