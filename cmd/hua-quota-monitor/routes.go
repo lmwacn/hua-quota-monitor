@@ -16,6 +16,8 @@ const routeLimit = 100
 var routeSequence atomic.Uint64
 
 type routeEntry struct {
+	RequestSize string      `json:"request_size,omitempty"`
+	Failure     string      `json:"failure,omitempty"`
 	Tokens      *tokenStats `json:"tokens,omitempty"`
 	Strategy    string      `json:"strategy"`
 	Privacy     string      `json:"privacy"`
@@ -84,7 +86,8 @@ func (c *menuController) publishRoute(entry routeEntry) {
 
 type routeWriter struct {
 	http.ResponseWriter
-	status int
+	status  int
+	failure string
 }
 
 func (w *routeWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

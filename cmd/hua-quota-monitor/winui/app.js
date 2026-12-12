@@ -350,6 +350,8 @@
     }
     if (open) {
       const details = ["#"+r.id+"  "+(r.strategy || "尚未分配"),path,"隐私脱敏 · "+(r.privacy || "尚未检测")];
+      if (r.request_size) details.push("请求大小 · "+r.request_size);
+      if (r.failure) details.push("失败原因 · "+r.failure);
       if (usage) details.push("合计 "+(usage.input+usage.output)+" Token · 推理 "+usage.reasoning);
       item.append(el("div","details muted",details.join("\n")));
     }

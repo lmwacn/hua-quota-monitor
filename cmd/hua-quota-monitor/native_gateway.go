@@ -3,11 +3,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
-	"errors"
+
 	"io"
 	"net"
 	"net/http"
@@ -15,8 +14,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-
-	"github.com/klauspost/compress/zstd"
 )
 
 const nativePrefix = "/native/v1"
@@ -59,7 +56,7 @@ func (g *modelGateway) nativeRequest(w http.ResponseWriter, r *http.Request) *ht
 	// 重新构造白名单头，原始登录信息不进入请求分配或模型转发。
 	req := r.Clone(r.Context())
 	req.Header = make(http.Header)
-	req.Header.Set("Content-Encoding", r.Header.Get("Content-Encoding"))
+	req.Header["Content-Encoding"] = r.Header.Values("Content-Encoding")
 	for _, name := range []string{"Session-Id", "Session_id", "Thread-Id"} {
 		if id := r.Header.Get(name); id != "" {
 			req.Header.Set("Session_id", id)
@@ -115,20 +112,4 @@ func (g *modelGateway) nativeModels(w http.ResponseWriter, r *http.Request, auth
 		w.Header().Set("ETag", tag)
 	}
 	_, _ = w.Write(data)
-}
-
-func unpackNativePayload(data []byte) ([]byte, error) {
-	reader, err := zstd.NewReader(bytes.NewReader(data), zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(gatewayBodyLimit), zstd.WithDecoderMaxWindow(gatewayBodyLimit))
-	if err != nil {
-		return nil, err
-	}
-	defer reader.Close()
-	raw, err := io.ReadAll(io.LimitReader(reader, gatewayBodyLimit+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > gatewayBodyLimit {
-		return nil, errors.New("解压后超过大小限制")
-	}
-	return raw, nil
 }

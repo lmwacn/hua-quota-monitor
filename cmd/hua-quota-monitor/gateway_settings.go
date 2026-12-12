@@ -136,7 +136,7 @@ func (c *menuController) listenGateway() error {
 		}, automatic: func() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.gateway.settings.Automatic }, wordFile: c.gatewayFile("gateway-words.txt"), accounts: c.gatewayAccounts, slots: make(chan struct{}, 8),
 		client:   &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		sessions: make(map[string]gatewayRoute), cooldown: make(map[string]time.Time), load: make(map[string]int)}
-	server := &http.Server{Handler: g, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10}
+	server := &http.Server{Handler: g, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: time.Minute, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10}
 	g.nativeAuthFile = c.store.canonical
 	g.nativeEnabled = func() bool {
 		c.mu.Lock()

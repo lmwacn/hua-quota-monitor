@@ -1026,6 +1026,8 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
         }
         if (expanded) {
             NSString *text = [NSString stringWithFormat:@"#%@  %@\n%@\n隐私脱敏 · %@",route[@"id"],route[@"strategy"] ?: @"尚未分配",path,route[@"privacy"] ?: @"尚未检测"];
+            if ([route[@"request_size"] length]) text = [text stringByAppendingFormat:@"\n请求大小 · %@",route[@"request_size"]];
+            if ([route[@"failure"] length]) text = [text stringByAppendingFormat:@"\n失败原因 · %@",route[@"failure"]];
             if (usage) text = [text stringByAppendingFormat:@"\n合计 %lld Token · 推理 %lld",
                 [usage[@"input"] longLongValue]+[usage[@"output"] longLongValue],[usage[@"reasoning"] longLongValue]];
             NSTextField *info = [NSTextField wrappingLabelWithString:text];

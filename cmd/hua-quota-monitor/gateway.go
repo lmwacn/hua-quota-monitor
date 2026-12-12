@@ -63,6 +63,9 @@ type modelGateway struct {
 }
 
 func gatewayError(w http.ResponseWriter, status int, message string) {
+	if rw, ok := w.(*routeWriter); ok {
+		rw.failure = message
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"message": message}})
@@ -94,6 +97,10 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		trace.elapsed = time.Since(start)
 		trace.Code = recorded.status
+		trace.Failure = recorded.failure
+		if trace.Code == 413 && trace.Failure == "" {
+			trace.Failure = "上游拒绝了过大的请求"
+		}
 		trace.Duration = formatRouteDuration(trace.elapsed)
 		trace.interrupted = trace.interrupted || r.Context().Err() != nil
 		trace.Status = fmt.Sprintf("HTTP %d · %s", trace.Code, trace.Duration)
@@ -110,11 +117,6 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		g.notifyRoute(trace)
 	}()
-	compressed := native && strings.EqualFold(r.Header.Get("Content-Encoding"), "zstd")
-	if enc := r.Header.Get("Content-Encoding"); !compressed && enc != "" && enc != "identity" {
-		gatewayError(w, 415, "请发送未压缩的 JSON 请求")
-		return
-	}
 	select {
 	case g.slots <- struct{}{}:
 		defer func() { <-g.slots }()
@@ -126,17 +128,17 @@ func (g *modelGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		gatewayError(w, 503, "网关繁忙，请稍后重试")
 		return
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, gatewayBodyLimit))
-	if err != nil {
-		gatewayError(w, 413, "请求读取失败或超过 16 MiB")
-		return
+	limit := int64(standardBody)
+	if native {
+		limit = gatewayBounds.native
 	}
-	if compressed {
-		raw, err = unpackNativePayload(raw)
-		if err != nil {
-			gatewayError(w, 400, "Codex 压缩数据无效或解压后超过 16 MiB")
-			return
-		}
+	lease := requestLease{bounds: gatewayBounds}
+	defer lease.release()
+	raw, code, reason := lease.read(w, r, limit, &trace)
+	if code != 0 {
+		w.Header().Set("Connection", "close")
+		gatewayError(w, code, reason)
+		return
 	}
 	var meta struct{ Model string }
 	if json.Unmarshal(raw, &meta) == nil {
