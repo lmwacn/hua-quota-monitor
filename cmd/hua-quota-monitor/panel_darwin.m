@@ -9,6 +9,42 @@ static const CGFloat RowHeight = 96;
 static const CGFloat TileHeight = 84;
 
 
+@interface TidePageTabs : NSSegmentedControl
+@end
+
+@implementation TidePageTabs
+- (void)drawRect:(NSRect)dirtyRect {
+    NSRect track = self.bounds;
+    BOOL contrast = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast;
+    [[NSColor colorWithWhite:contrast ? 0.84 : 0.92 alpha:1] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:track xRadius:10 yRadius:10] fill];
+    for (NSInteger index = 0; index < self.segmentCount; index++) {
+        CGFloat width = NSWidth(track) / self.segmentCount;
+        NSInteger position = self.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft
+            ? self.segmentCount - 1 - index : index;
+        NSRect segment = NSMakeRect(position * width, NSMinY(track), width, NSHeight(track));
+        BOOL selected = self.selectedSegment == index;
+        if (selected) {
+            [NSColor.whiteColor setFill];
+            NSBezierPath *tile = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(segment, 2, 2) xRadius:8 yRadius:8];
+            [tile fill];
+            if (contrast) {
+                [NSColor.secondaryLabelColor setStroke];
+                [tile stroke];
+            }
+        }
+        NSDictionary *attributes = @{
+            NSFontAttributeName: [NSFont systemFontOfSize:13 weight:selected ? NSFontWeightSemibold : NSFontWeightRegular],
+            NSForegroundColorAttributeName: selected ? NSColor.labelColor : NSColor.secondaryLabelColor
+        };
+        NSString *title = [self labelForSegment:index];
+        NSSize size = [title sizeWithAttributes:attributes];
+        [title drawAtPoint:NSMakePoint(round(NSMidX(segment) - size.width / 2),
+                                       round(NSMidY(segment) - size.height / 2)) withAttributes:attributes];
+    }
+}
+@end
+
 @interface TideScroller : NSScroller
 @end
 
@@ -410,7 +446,7 @@ static NSString *quota_tile(NSView *parent, NSDictionary *window, NSRect frame, 
 - (void)addNavigationTo:(NSView *)content {
     label(content, @"Tide", NSMakeRect(PanelInset + 3, 10, 56, 21),
           [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold], NSColor.labelColor);
-    NSSegmentedControl *tabs = [NSSegmentedControl segmentedControlWithLabels:@[@"额度", @"设置"]
+    NSSegmentedControl *tabs = [TidePageTabs segmentedControlWithLabels:@[@"额度", @"设置"]
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(selectPage:)];
     tabs.segmentStyle = NSSegmentStyleRounded;
     CGFloat width = PanelWidth - 2 * PanelInset;
